@@ -20,6 +20,7 @@ use kovan::{Guard, pin};
 use parking_lot::Mutex;
 use std::any::Any;
 use std::fmt::{Debug, Display};
+use std::marker::PhantomData;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -356,6 +357,9 @@ impl<T: Clone + Send + Sync + 'static, D: ?Sized + 'static> QueuedState<T, D> {
             let mut health_signal = health_signal;
             let mut nr = state.notify_rx();
             let mut hr = state.health_rx.clone();
+            // Seed the signals so a publish that landed before this task started is not missed.
+            version_signal.set(*nr.borrow());
+            health_signal.set(*hr.borrow());
             loop {
                 tokio::select! {
                     Ok(()) = nr.changed() => {
@@ -602,6 +606,38 @@ impl<T: Send + Sync + 'static> TrackedReadGuard<T> {
             },
         }
     }
+
+    /// Converts into a pinned only guard.
+    pub fn into_pinned(self) -> PinnedReadGuard<T> {
+        PinnedReadGuard { guard: self.guard }
+    }
+}
+
+/// Read guard pinned to a published value.
+pub struct PinnedReadGuard<T: Send + Sync + 'static> {
+    guard: RcuGuardTyped<T>,
+}
+
+impl<T: Send + Sync + 'static> PinnedReadGuard<T> {
+    /// Publication version of the pinned generation.
+    pub fn version(&self) -> u64 {
+        self.guard.version()
+    }
+
+    /// Projects the guard onto a field of the pinned value.
+    pub fn project<U: Send + Sync + 'static>(self, f: impl FnOnce(&T) -> &U) -> PinnedReadGuard<U> {
+        PinnedReadGuard {
+            guard: self.guard.project(f),
+        }
+    }
+}
+
+impl<T: Send + Sync + 'static> Deref for PinnedReadGuard<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.guard
+    }
 }
 
 /// Storage backing a projected read guard.
@@ -653,8 +689,128 @@ impl<U: Send + Sync + 'static> ProjectedReadGuard<U> {
         }
     }
 
+    /// Wraps a pinned only guard.
+    pub fn from_pinned_guard(guard: PinnedReadGuard<U>) -> Self {
+        Self {
+            source: ProjectedSource::Pinned { guard: guard.guard },
+        }
+    }
+
+    /// Projects a pinned guard onto a field, returning None for an owned guard.
+    pub fn try_project<V: Send + Sync + 'static>(
+        self,
+        f: impl FnOnce(&U) -> &V,
+    ) -> Option<ProjectedReadGuard<V>> {
+        match self.source {
+            ProjectedSource::Pinned { guard } => {
+                Some(ProjectedReadGuard::from_pinned(guard.project(f)))
+            }
+            ProjectedSource::Owned(_) => None,
+        }
+    }
+
+    /// Projects a pinned guard onto an optional field, returning None for an owned guard.
+    pub fn try_project_opt<V: Send + Sync + 'static>(
+        self,
+        f: impl FnOnce(&U) -> Option<&V>,
+    ) -> Option<ProjectedReadGuard<V>> {
+        match self.source {
+            ProjectedSource::Pinned { guard } => {
+                Some(ProjectedReadGuard::from_pinned(guard.project_opt(f)?))
+            }
+            ProjectedSource::Owned(_) => None,
+        }
+    }
+
+    /// Rebinds the pin to another address inside the same pinned item.
+    ///
+    /// # Safety
+    /// `ptr` must point inside the allocation pinned by this guard.
+    pub unsafe fn rebind<V: Send + Sync + 'static>(
+        self,
+        ptr: *const V,
+    ) -> Option<ProjectedReadGuard<V>> {
+        match self.source {
+            ProjectedSource::Pinned { guard } => {
+                Some(ProjectedReadGuard::from_pinned(guard.project_ptr(ptr)))
+            }
+            ProjectedSource::Owned(_) => None,
+        }
+    }
+
+    /// Attaches a guard to a typed pointer into its pinned allocation.
+    ///
+    /// # Safety
+    /// `ptr` must point inside the allocation pinned by `owner`.
+    pub unsafe fn from_guard_ptr<T: Send + Sync + 'static>(
+        owner: TrackedReadGuard<T>,
+        ptr: *const U,
+    ) -> Self {
+        Self {
+            source: ProjectedSource::Pinned {
+                guard: owner.guard.project_ptr(ptr),
+            },
+        }
+    }
+
+    /// Checked variant that verifies the pointer is inside the owner allocation.
+    ///
+    /// # Safety
+    /// The caller must provide a pointer derived from the owner's pinned value.
+    pub unsafe fn from_guard_ptr_checked<T: Send + Sync + 'static>(
+        owner: TrackedReadGuard<T>,
+        ptr: *const U,
+    ) -> Option<Self> {
+        let base = owner.guard.as_ptr() as usize;
+        let end = base.checked_add(std::mem::size_of::<T>())?;
+        let target = ptr as usize;
+        let target_end = target.checked_add(std::mem::size_of::<U>())?;
+        if target >= base && target_end <= end {
+            // SAFETY: the range check places ptr inside the pinned allocation.
+            Some(unsafe { Self::from_guard_ptr(owner, ptr) })
+        } else {
+            None
+        }
+    }
+
+    /// Publication version of the pinned generation.
+    pub fn pinned_version(&self) -> Option<u64> {
+        match &self.source {
+            ProjectedSource::Pinned { guard } => Some(guard.version()),
+            ProjectedSource::Owned(_) => None,
+        }
+    }
+
+    /// Address of the projected value inside the pinned item.
+    pub fn address(&self) -> Option<*const U> {
+        match &self.source {
+            ProjectedSource::Pinned { guard } => Some(guard.as_ptr()),
+            ProjectedSource::Owned(_) => None,
+        }
+    }
+
     /// Kept for API compatibility. Retention is tracked per generation.
     pub fn heartbeat(&self) {}
+
+    /// Converts the guard into a refcounted, cloneable shared guard.
+    pub fn into_shared(self) -> SharedGuard<U> {
+        match self.source {
+            ProjectedSource::Pinned { guard } => SharedGuard::from_pinned(guard),
+            ProjectedSource::Owned(value) => SharedGuard::from_owned(value),
+        }
+    }
+}
+
+impl<U: Send + Sync + 'static> From<U> for ProjectedReadGuard<U> {
+    fn from(value: U) -> Self {
+        Self::from_owned(value)
+    }
+}
+
+impl<U: Send + Sync + Default + 'static> Default for ProjectedReadGuard<U> {
+    fn default() -> Self {
+        Self::from_owned(U::default())
+    }
 }
 
 impl<U: Send + Sync + 'static> Deref for ProjectedReadGuard<U> {
@@ -663,6 +819,120 @@ impl<U: Send + Sync + 'static> Deref for ProjectedReadGuard<U> {
     fn deref(&self) -> &Self::Target {
         self.as_ref()
     }
+}
+
+/// Retention shared by every projected view of one generation.
+struct SharedOwner {
+    /// Epoch pin that keeps a published generation alive.
+    _epoch: Option<Guard>,
+    /// Owned allocation for locally created values.
+    keep: *mut (),
+    /// Releases the owned allocation.
+    drop_keep: Option<unsafe fn(*mut ())>,
+}
+
+impl Drop for SharedOwner {
+    fn drop(&mut self) {
+        if let Some(drop_keep) = self.drop_keep {
+            // SAFETY: keep was produced by the matching owned allocation.
+            unsafe { drop_keep(self.keep) };
+        }
+    }
+}
+
+/// Refcounted read guard over one retained generation.
+pub struct SharedGuard<T: Send + Sync + 'static> {
+    ptr: *const T,
+    version: u64,
+    owner: Arc<SharedOwner>,
+    _marker: PhantomData<T>,
+}
+
+impl<T: Send + Sync + 'static> Clone for SharedGuard<T> {
+    fn clone(&self) -> Self {
+        Self {
+            ptr: self.ptr,
+            version: self.version,
+            owner: Arc::clone(&self.owner),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<T: Send + Sync + 'static> Deref for SharedGuard<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: the owner keeps the generation alive and ptr points inside it.
+        unsafe { &*self.ptr }
+    }
+}
+
+impl<T: Send + Sync + PartialEq + 'static> PartialEq for SharedGuard<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.deref() == other.deref()
+    }
+}
+
+impl<T: Send + Sync + Debug + 'static> Debug for SharedGuard<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SharedGuard").field(self.deref()).finish()
+    }
+}
+
+impl<T: Send + Sync + 'static> SharedGuard<T> {
+    /// Wraps a pinned query or signal value.
+    pub(crate) fn from_pinned(guard: RcuGuardTyped<T>) -> Self {
+        let (epoch, ptr, version) = guard.into_parts();
+        Self {
+            ptr,
+            version,
+            owner: Arc::new(SharedOwner {
+                _epoch: Some(epoch),
+                keep: std::ptr::null_mut(),
+                drop_keep: None,
+            }),
+            _marker: PhantomData,
+        }
+    }
+
+    /// Wraps an owned value in its own retained allocation.
+    pub fn from_owned(value: T) -> Self {
+        let ptr = Box::into_raw(Box::new(value));
+        Self {
+            ptr,
+            version: 0,
+            owner: Arc::new(SharedOwner {
+                _epoch: None,
+                keep: ptr as *mut (),
+                drop_keep: Some(drop_owned::<T>),
+            }),
+            _marker: PhantomData,
+        }
+    }
+
+    /// Rebinds the guard to a field inside the same retained generation.
+    ///
+    /// # Safety
+    /// `ptr` must point inside the generation retained by this guard.
+    pub unsafe fn project<U: Send + Sync + 'static>(&self, ptr: *const U) -> SharedGuard<U> {
+        SharedGuard {
+            ptr,
+            version: self.version,
+            owner: Arc::clone(&self.owner),
+            _marker: PhantomData,
+        }
+    }
+
+    /// Publication version of the retained generation.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+}
+
+unsafe fn drop_owned<T>(ptr: *mut ()) {
+    // SAFETY: ptr was produced by Box::into_raw for a T in from_owned.
+    drop(unsafe { Box::from_raw(ptr as *mut T) });
 }
 
 /// Read guard for an erased view over a queued signal.
@@ -870,11 +1140,9 @@ impl<T: Clone + Send + Sync + 'static + EraseMut<D>, D: ?Sized + 'static> Writer
     /// Publishes the epilogue, optionally recording reclaim progress.
     fn publish_current_inner(&mut self, record_reclaim: bool) -> VisitStats {
         self.queued_state.atomics.store_version(self.version);
-        // Every state instance holds one version receiver that never waits, so only a count above
-        // that means an async forwarder or a manual waiter is listening.
-        if self.notify_tx.receiver_count() > self.queued_state.atomics.owned_receivers() {
-            let _ = self.notify_tx.send(self.version);
-        }
+        // The watch keeps the latest version, so a forwarder that attaches after this publish
+        // still learns it from the receiver's current value.
+        let _ = self.notify_tx.send(self.version);
         if let Some(ref counter) = self.publish_counter {
             counter.fetch_add(1, Ordering::Relaxed);
         }

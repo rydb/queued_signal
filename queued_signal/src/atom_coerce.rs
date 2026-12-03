@@ -685,6 +685,28 @@ impl<T: Send + Sync + 'static> RcuGuardTyped<T> {
         self.version
     }
 
+    /// Typed pointer to the pinned value.
+    pub(crate) fn as_ptr(&self) -> *const T {
+        self.ptr
+    }
+
+    /// Consumes the guard into its epoch, pointer, and version.
+    pub(crate) fn into_parts(self) -> (Guard, *const T, u64) {
+        (self._epoch, self.ptr, self.version)
+    }
+
+    /// Rebinds this guard to a typed pointer inside the pinned allocation.
+    ///
+    /// # Safety
+    /// `ptr` must point inside the allocation pinned by this guard.
+    pub(crate) fn project_ptr<U: Send + Sync + 'static>(self, ptr: *const U) -> RcuGuardTyped<U> {
+        RcuGuardTyped {
+            _epoch: self._epoch,
+            ptr,
+            version: self.version,
+        }
+    }
+
     /// Projects this guard onto a value inside the pinned item.
     ///
     /// The epoch pin moves into the projected guard, so the pointer stays valid for the guard lifetime.
@@ -706,6 +728,29 @@ impl<T: Send + Sync + 'static> RcuGuardTyped<T> {
             ptr: projected,
             version,
         }
+    }
+
+    /// Projects this guard onto an optional value inside the pinned item.
+    ///
+    /// The pin is released when the closure returns None.
+    pub(crate) fn project_opt<U: Send + Sync + 'static>(
+        self,
+        f: impl FnOnce(&T) -> Option<&U>,
+    ) -> Option<RcuGuardTyped<U>> {
+        let RcuGuardTyped {
+            _epoch,
+            ptr,
+            version,
+        } = self;
+        // SAFETY: the epoch guard keeps the node that holds the value alive, and
+        // the closure returns a reference derived from that pinned value.
+        let value = unsafe { &*ptr };
+        let projected: *const U = f(value)?;
+        Some(RcuGuardTyped {
+            _epoch,
+            ptr: projected,
+            version,
+        })
     }
 }
 

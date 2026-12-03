@@ -11,8 +11,7 @@ use trait_set::trait_set;
 use crate::Projection;
 use crate::macros::*;
 
-use super::single::SingleQueryError;
-use super::{ComponentMirrorHandle, DioxusComponentSync};
+use super::{ComponentMirrorHandle, DioxusComponentSync, QueryNoneState};
 
 #[cfg(feature = "asset")]
 use crate::asset::{AssetMaybeMirrorSignal, AssetNoneState, DioxusAssetSync, use_bevy_asset};
@@ -20,49 +19,45 @@ use crate::asset::{AssetMaybeMirrorSignal, AssetNoneState, DioxusAssetSync, use_
 use bevy_asset::Handle;
 
 trait_set! {
-    /// Bounds required for projected component values.
-    pub trait ComponentBounds = Send + Sync + 'static;
+    /// Bounds required to project an attribute within a component.
+    pub trait ProjectionBounds = Send + Sync + 'static;
 }
 
-/// Read signal for one mirrored component.
-pub struct ComponentMirrorSignal<T, U, E>
+/// Read signal for mirrored component.
+pub struct ComponentMirrorSignal<T, U>
 where
     T: DioxusComponentSync,
-    U: ComponentBounds,
-    E: 'static,
+    U: ProjectionBounds,
 {
     /// Resolution of the mirrored component handle.
-    handle: Signal<Result<ComponentMirrorHandle<T>, SingleQueryError>>,
+    handle: Signal<Result<ComponentMirrorHandle<T>, QueryNoneState>>,
     /// Projection applied on each read.
     map_fn: Projection<T, U>,
     /// Error state for display.
-    display: Memo<Result<(), E>>,
+    display: Memo<Result<(), QueryNoneState>>,
 }
 
-impl<T, U, E> Clone for ComponentMirrorSignal<T, U, E>
+impl<T, U> Clone for ComponentMirrorSignal<T, U>
 where
     T: DioxusComponentSync,
-    U: ComponentBounds,
-    E: 'static,
+    U: ProjectionBounds,
 {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T, U, E> Copy for ComponentMirrorSignal<T, U, E>
+impl<T, U> Copy for ComponentMirrorSignal<T, U>
 where
     T: DioxusComponentSync,
-    U: ComponentBounds,
-    E: 'static,
+    U: ProjectionBounds,
 {
 }
 
-impl<T, U, E> PartialEq for ComponentMirrorSignal<T, U, E>
+impl<T, U> PartialEq for ComponentMirrorSignal<T, U>
 where
     T: DioxusComponentSync,
-    U: ComponentBounds,
-    E: 'static,
+    U: ProjectionBounds,
 {
     /// Mirrors compare by handle identity and projection.
     fn eq(&self, other: &Self) -> bool {
@@ -70,11 +65,10 @@ where
     }
 }
 
-impl<T, U, E> Display for ComponentMirrorSignal<T, U, E>
+impl<T, U> Display for ComponentMirrorSignal<T, U>
 where
     T: DioxusComponentSync,
-    U: ComponentBounds + Display,
-    E: Display + PartialEq + 'static,
+    U: ProjectionBounds + Display,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Reading the memo subscribes this scope to resolution changes.
@@ -93,48 +87,41 @@ where
     }
 }
 
-impl<T, U, E> IntoDynNode for ComponentMirrorSignal<T, U, E>
+impl<T, U> IntoDynNode for ComponentMirrorSignal<T, U>
 where
     T: DioxusComponentSync,
-    U: ComponentBounds + Display,
-    E: Display + PartialEq + 'static,
+    U: ProjectionBounds + Display,
 {
     fn into_dyn_node(self) -> dioxus_core::DynamicNode {
         self.to_string().into_dyn_node()
     }
 }
 
-impl<T, U, E> IntoAttributeValue for ComponentMirrorSignal<T, U, E>
+impl<T, U> IntoAttributeValue for ComponentMirrorSignal<T, U>
 where
     T: DioxusComponentSync,
-    U: ComponentBounds + Display,
-    E: Display + PartialEq + 'static,
+    U: ProjectionBounds + Display,
 {
     fn into_value(self) -> dioxus_core::AttributeValue {
         self.to_string().into_value()
     }
 }
 
-impl<T, U, E> ComponentMirrorSignal<T, U, E>
+impl<T, U> ComponentMirrorSignal<T, U>
 where
     T: DioxusComponentSync,
-    U: ComponentBounds,
-    E: 'static,
+    U: ProjectionBounds,
 {
     /// Builds a mirror over a fallible handle signal.
     pub(crate) fn from_resolved(
-        handle: Signal<Result<ComponentMirrorHandle<T>, SingleQueryError>>,
+        handle: Signal<Result<ComponentMirrorHandle<T>, QueryNoneState>>,
         map_fn: Projection<T, U>,
-        err_fn: impl Fn(SingleQueryError) -> E + 'static,
-    ) -> Self
-    where
-        E: PartialEq,
-    {
+    ) -> Self {
         let display = use_memo(move || {
             let resolved = handle.read();
             match &*resolved {
                 Ok(_) => Ok(()),
-                Err(err) => Err(err_fn(err.clone())),
+                Err(err) => Err(err.clone()),
             }
         });
         Self {
@@ -188,8 +175,17 @@ where
         }
     }
 
-    /// Reads the component and subscribes to resolution changes and publishes.
-    pub fn read(&self) -> Result<TrackedReadGuard<T>, SingleQueryError> {
+    /// Reads the component value projection,
+    pub fn read(&self) -> Result<ProjectedReadGuard<U>, QueryNoneState> {
+        let handle = self.handle.read();
+        match &*handle {
+            Ok(handle) => Ok(handle.value.read().project(self.map_fn)),
+            Err(err) => Err(err.clone()),
+        }
+    }
+
+    /// Reads the component.
+    pub fn read_source(&self) -> Result<TrackedReadGuard<T>, QueryNoneState> {
         let handle = self.handle.read();
         match &*handle {
             Ok(handle) => Ok(handle.value.read()),
@@ -197,44 +193,43 @@ where
         }
     }
 
-    /// .read() or .map() if the component is not resolved.
-    pub fn read_ok<O>(&self, f: impl FnOnce(&T) -> O) -> Result<O, SingleQueryError> {
+    /// Maps the projected value or returns the error while unresolved.
+    pub fn read_ok<O>(&self, f: impl FnOnce(&U) -> O) -> Result<O, QueryNoneState> {
         let handle = self.handle.read();
         match &*handle {
-            Ok(handle) => Ok(f(&handle.value.read())),
+            Ok(handle) => Ok(f(&handle.value.read().project(self.map_fn))),
             Err(err) => Err(err.clone()),
         }
     }
 
-    /// Reads the component or returns its default value while unresolved.
-    pub fn read_or_default(&self) -> ProjectedReadGuard<T>
+    /// Reads the projected value or its default while unresolved.
+    pub fn read_or_default(&self) -> ProjectedReadGuard<U>
     where
-        T: Default,
+        U: Default,
     {
         // Preserve the scope subscription even when the component is missing.
         let handle = self.handle.read();
         match &*handle {
-            Ok(handle) => handle.value.read().project(|component| component),
-            Err(_err) => ProjectedReadGuard::from_owned(T::default()),
+            Ok(handle) => handle.value.read().project(self.map_fn),
+            Err(_err) => ProjectedReadGuard::from_owned(U::default()),
         }
     }
 
-    /// Creates a memoized display string for the component.
-    pub fn use_display(&self, f: impl Fn(&T) -> String + 'static) -> Memo<String> {
+    /// Creates a memoized display string for the projected value.
+    pub fn use_display(&self, f: impl Fn(&U) -> String + 'static) -> Memo<String> {
         let this = *self;
-        use_memo(move || match this.read_ok(|component| f(component)) {
+        use_memo(move || match this.read_ok(|value| f(value)) {
             Ok(value) => value,
-            Err(err) => String::from(err),
+            Err(err) => format!("{err}"),
         })
     }
 }
 
 #[cfg(feature = "asset")]
-impl<T, U, E, A> ComponentMirrorSignal<T, U, E>
+impl<T, U, A> ComponentMirrorSignal<T, U>
 where
     T: DioxusComponentSync + std::ops::Deref<Target = Handle<A>>,
-    U: ComponentBounds,
-    E: 'static,
+    U: ProjectionBounds,
     A: DioxusAssetSync,
 {
     /// Converts a handle bearing component into an asset mirror.
@@ -242,7 +237,7 @@ where
         let this = *self;
         // Only an unresolved component withholds the id. The asset mirror keeps reporting its own
         // loading and error state for every id it receives.
-        let id_memo = use_memo(move || match this.read() {
+        let id_memo = use_memo(move || match this.read_source() {
             Ok(component) => Ok(component.id()),
             Err(_err) => Err(AssetNoneState::Fetching),
         });
@@ -252,15 +247,17 @@ where
 
 impl<T: DioxusComponentSync> ComponentMirrorHandle<T> {
     /// Converts a resolved handle into a mirror signal.
-    pub fn use_signal<U>(
-        self,
-        map_fn: Projection<T, U>,
-    ) -> ComponentMirrorSignal<T, U, SingleQueryError>
+    pub fn use_signal<U>(self, map_fn: Projection<T, U>) -> ComponentMirrorSignal<T, U>
     where
-        U: ComponentBounds,
+        U: ProjectionBounds,
     {
-        let handle: Signal<Result<ComponentMirrorHandle<T>, SingleQueryError>> =
+        let handle: Signal<Result<ComponentMirrorHandle<T>, QueryNoneState>> =
             use_signal(|| Ok(self));
-        ComponentMirrorSignal::from_resolved(handle, map_fn, |err| err)
+        ComponentMirrorSignal::from_resolved(handle, map_fn)
+    }
+
+    /// Publication version of the mirrored value, read without a pin.
+    pub fn stamp(&self) -> u64 {
+        self.value.state.atomics.version()
     }
 }

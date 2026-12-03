@@ -40,6 +40,13 @@ macro_rules! impl_mirror_query_data {
                 handles.0
             }
 
+            fn handle_of<T: DioxusComponentSync>(
+                handles: &Self::MirrorItemHandles,
+            ) -> Option<&ComponentMirrorHandle<T>> {
+                let any: &dyn Any = &handles.1;
+                any.downcast_ref::<ComponentMirrorHandle<T>>()
+            }
+
             fn read_component_erased(
                 handles: &Self::MirrorItemHandles,
                 idx: usize,
@@ -318,20 +325,20 @@ macro_rules! impl_single_query_parts {
     ($T:ident) => {
         impl<$T: DioxusComponentSync> SingleQueryParts for (Entity, &mut $T) {
             type Output = (
-                Memo<Result<Entity, SingleQueryError>>,
-                ComponentMirrorSignal<$T, $T, SingleQueryError>,
+                Memo<Result<Entity, QueryNoneState>>,
+                ComponentMirrorSignal<$T, $T>,
             );
 
             fn create_parts<F: QueryFilter + 'static>(
-                resolved: Signal<Result<Self::MirrorItemHandles, SingleQueryError>>,
+                resolved: Signal<Result<Self::MirrorItemHandles, QueryNoneState>>,
             ) -> Self::Output {
                 let entity = use_memo(move || match resolved.read().as_ref() {
                     Ok(handles) => Ok(Self::handles_entity(handles)),
                     Err(err) => Err(err.clone()),
                 });
 
-                let mut t_signal: Signal<Result<ComponentMirrorHandle<$T>, SingleQueryError>> =
-                    use_signal(|| Err(SingleQueryError::NotInitialized));
+                let mut t_signal: Signal<Result<ComponentMirrorHandle<$T>, QueryNoneState>> =
+                    use_signal(|| Err(QueryNoneState::NotInitialized));
 
                 use_memo(move || match resolved.read().as_ref() {
                     Ok(handles) => {
@@ -347,11 +354,7 @@ macro_rules! impl_single_query_parts {
 
                 (
                     entity,
-                    ComponentMirrorSignal::from_resolved(
-                        t_signal,
-                        |component: &$T| component,
-                        |err| err,
-                    ),
+                    ComponentMirrorSignal::from_resolved(t_signal, |component: &$T| component),
                 )
             }
         }
@@ -369,30 +372,30 @@ macro_rules! impl_single_query_parts {
                 for (Entity, &mut $first, &mut $second, &mut $third $(, &mut $rest)*)
             {
                 type Output = (
-                    Memo<Result<Entity, SingleQueryError>>,
-                    ComponentMirrorSignal<$first, $first, SingleQueryError>,
-                    ComponentMirrorSignal<$second, $second, SingleQueryError>,
-                    ComponentMirrorSignal<$third, $third, SingleQueryError>
-                    $(, ComponentMirrorSignal<$rest, $rest, SingleQueryError>)*
+                    Memo<Result<Entity, QueryNoneState>>,
+                    ComponentMirrorSignal<$first, $first>,
+                    ComponentMirrorSignal<$second, $second>,
+                    ComponentMirrorSignal<$third, $third>
+                    $(, ComponentMirrorSignal<$rest, $rest>)*
                 );
 
                 fn create_parts<F: QueryFilter + 'static>(
-                    resolved: Signal<Result<Self::MirrorItemHandles, SingleQueryError>>,
+                    resolved: Signal<Result<Self::MirrorItemHandles, QueryNoneState>>,
                 ) -> Self::Output {
                     let entity = use_memo(move || match resolved.read().as_ref() {
                         Ok(handles) => Ok(Self::handles_entity(handles)),
                         Err(err) => Err(err.clone()),
                     });
 
-                    let mut [< $first:snake _signal >]: Signal<Result<ComponentMirrorHandle<$first>, SingleQueryError>> =
-                        use_signal(|| Err(SingleQueryError::NotInitialized));
-                    let mut [< $second:snake _signal >]: Signal<Result<ComponentMirrorHandle<$second>, SingleQueryError>> =
-                        use_signal(|| Err(SingleQueryError::NotInitialized));
-                    let mut [< $third:snake _signal >]: Signal<Result<ComponentMirrorHandle<$third>, SingleQueryError>> =
-                        use_signal(|| Err(SingleQueryError::NotInitialized));
+                    let mut [< $first:snake _signal >]: Signal<Result<ComponentMirrorHandle<$first>, QueryNoneState>> =
+                        use_signal(|| Err(QueryNoneState::NotInitialized));
+                    let mut [< $second:snake _signal >]: Signal<Result<ComponentMirrorHandle<$second>, QueryNoneState>> =
+                        use_signal(|| Err(QueryNoneState::NotInitialized));
+                    let mut [< $third:snake _signal >]: Signal<Result<ComponentMirrorHandle<$third>, QueryNoneState>> =
+                        use_signal(|| Err(QueryNoneState::NotInitialized));
                     $(
-                        let mut [< $rest:snake _signal >]: Signal<Result<ComponentMirrorHandle<$rest>, SingleQueryError>> =
-                            use_signal(|| Err(SingleQueryError::NotInitialized));
+                        let mut [< $rest:snake _signal >]: Signal<Result<ComponentMirrorHandle<$rest>, QueryNoneState>> =
+                            use_signal(|| Err(QueryNoneState::NotInitialized));
                     )*
 
                     use_memo(move || match resolved.read().as_ref() {
@@ -422,23 +425,19 @@ macro_rules! impl_single_query_parts {
                         ComponentMirrorSignal::from_resolved(
                             [< $first:snake _signal >],
                             |component: &$first| component,
-                            |err| err,
                         ),
                         ComponentMirrorSignal::from_resolved(
                             [< $second:snake _signal >],
                             |component: &$second| component,
-                            |err| err,
                         ),
                         ComponentMirrorSignal::from_resolved(
                             [< $third:snake _signal >],
                             |component: &$third| component,
-                            |err| err,
                         )
                         $(
                             , ComponentMirrorSignal::from_resolved(
                                 [< $rest:snake _signal >],
                                 |component: &$rest| component,
-                                |err| err,
                             )
                         )*
                     )

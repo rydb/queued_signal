@@ -53,7 +53,8 @@ pub fn print_values(
 
 #[component]
 pub fn TypedQuery() -> Element {
-    let query = use_bevy_query::<(Entity, &mut Name, &mut Greets), ()>();
+    let query =
+        use_bevy_query::<(Entity, &mut Name, &mut Greets), (), _>(|(name, _), _| Some(name));
 
     let fields = use_memo(move || {
         let mut fields = vec![];

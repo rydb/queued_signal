@@ -135,7 +135,8 @@ type ToggleableQueryFilter = ();
 
 #[component]
 pub fn ToggleableQuery() -> Element {
-    let second_query = use_bevy_query::<ToggleableQueryData, ToggleableQueryFilter>();
+    let second_query =
+        use_bevy_query::<ToggleableQueryData, ToggleableQueryFilter, _>(|(name, _), _| Some(name));
 
     let second_query_str = use_memo(move || {
         let mut value = "".to_owned();
@@ -162,7 +163,8 @@ pub fn ToggleableQuery() -> Element {
 /// Bevy query <-> dioxus sync test.
 #[component]
 pub fn TenNamesQuery() -> Element {
-    let names = use_bevy_query::<(Entity, &mut Name, &mut Greets), ()>();
+    let names =
+        use_bevy_query::<(Entity, &mut Name, &mut Greets), (), _>(|(name, _), _| Some(name));
     let bevy_commands = use_bevy_command_queue();
 
     let mut conditional_query_hidden = use_signal(|| true);

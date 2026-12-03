@@ -16,9 +16,21 @@ use std::{
     time::Duration,
 };
 
+pub mod collection;
 pub mod component;
 mod macros;
+pub mod project;
+pub mod projection;
 pub mod single;
+
+pub use collection::{
+    CollectionSource, QueryProject, RootCollection, use_bevy_query, use_project_query,
+};
+pub use project::{
+    Project, ProjectReadGuard, use_project, use_project_field, use_project_field_opt,
+    use_project_fold, use_project_map_or_default, use_project_or_default,
+};
+pub use projection::{FilterFn, SharedQueryData};
 
 use crate::macros::*;
 
@@ -48,11 +60,42 @@ trait_set! {
     pub trait DioxusQuerySync = MirrorQueryData + Send + Sync;
 }
 
-/// Error state for an uninitialized query signal.
+/// Error state for a query that does not resolve to a single value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum QueryNoneState {
+    // GENERAL QUERY ERRORS
     /// Query not yet initialized down stream
     NotInitialized,
+
+    // Single<...> QUERY ERRORS
+    /// The query matched zero entities.
+    NoMatchingEntity,
+    /// The query matched more than one entity. Contains all matching [`Entity`] IDs.
+    MoreThanOneEntity(Vec<Entity>),
+}
+
+impl From<QueryNoneState> for String {
+    fn from(value: QueryNoneState) -> Self {
+        match value {
+            QueryNoneState::NotInitialized => "Not initialized".into(),
+            QueryNoneState::NoMatchingEntity => "No matching entities".into(),
+            QueryNoneState::MoreThanOneEntity(entities) => {
+                format!("more than one matching entity: {:#?}", entities)
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for QueryNoneState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QueryNoneState::NotInitialized => write!(f, "Not initialized"),
+            QueryNoneState::NoMatchingEntity => write!(f, "No matching entities"),
+            QueryNoneState::MoreThanOneEntity(entities) => {
+                write!(f, "more than one matching entity: {:#?}", entities)
+            }
+        }
+    }
 }
 
 /// Tick the writer driver for each component mirror.
@@ -689,6 +732,13 @@ pub trait MirrorQueryData: QueryData + IterQueryData {
     /// The entity of a mirror item handle tuple.
     fn handles_entity(handles: &Self::MirrorItemHandles) -> Entity;
 
+    /// Looks up the handle for a component type in an item.
+    fn handle_of<T: DioxusComponentSync>(
+        _handles: &Self::MirrorItemHandles,
+    ) -> Option<&ComponentMirrorHandle<T>> {
+        None
+    }
+
     /// Read one component as a type-erased pointer and owner.
     fn read_component_erased(
         handles: &Self::MirrorItemHandles,
@@ -740,6 +790,17 @@ impl<A: DioxusComponentSync, B: DioxusComponentSync> MirrorQueryData for (Entity
 
     fn handles_entity(handles: &Self::MirrorItemHandles) -> Entity {
         handles.0
+    }
+
+    fn handle_of<T: DioxusComponentSync>(
+        handles: &Self::MirrorItemHandles,
+    ) -> Option<&ComponentMirrorHandle<T>> {
+        let first: &dyn Any = &handles.1;
+        if let Some(handle) = first.downcast_ref::<ComponentMirrorHandle<T>>() {
+            return Some(handle);
+        }
+        let second: &dyn Any = &handles.2;
+        second.downcast_ref::<ComponentMirrorHandle<T>>()
     }
 
     fn read_component_erased(
@@ -838,33 +899,23 @@ impl<A: DioxusComponentSync, B: DioxusComponentSync> crate::query::single::Singl
     for (Entity, &mut A, &mut B)
 {
     type Output = (
-        Memo<Result<Entity, crate::query::single::SingleQueryError>>,
-        crate::query::component::ComponentMirrorSignal<
-            A,
-            A,
-            crate::query::single::SingleQueryError,
-        >,
-        crate::query::component::ComponentMirrorSignal<
-            B,
-            B,
-            crate::query::single::SingleQueryError,
-        >,
+        Memo<Result<Entity, QueryNoneState>>,
+        crate::query::component::ComponentMirrorSignal<A, A>,
+        crate::query::component::ComponentMirrorSignal<B, B>,
     );
 
     fn create_parts<F: QueryFilter + 'static>(
-        resolved: Signal<Result<Self::MirrorItemHandles, crate::query::single::SingleQueryError>>,
+        resolved: Signal<Result<Self::MirrorItemHandles, QueryNoneState>>,
     ) -> Self::Output {
         let entity = use_memo(move || match resolved.read().as_ref() {
             Ok(handles) => Ok(Self::handles_entity(handles)),
             Err(err) => Err(err.clone()),
         });
 
-        let mut a_signal: Signal<
-            Result<ComponentMirrorHandle<A>, crate::query::single::SingleQueryError>,
-        > = use_signal(|| Err(crate::query::single::SingleQueryError::NotInitialized));
-        let mut b_signal: Signal<
-            Result<ComponentMirrorHandle<B>, crate::query::single::SingleQueryError>,
-        > = use_signal(|| Err(crate::query::single::SingleQueryError::NotInitialized));
+        let mut a_signal: Signal<Result<ComponentMirrorHandle<A>, QueryNoneState>> =
+            use_signal(|| Err(QueryNoneState::NotInitialized));
+        let mut b_signal: Signal<Result<ComponentMirrorHandle<B>, QueryNoneState>> =
+            use_signal(|| Err(QueryNoneState::NotInitialized));
 
         use_memo(move || match resolved.read().as_ref() {
             Ok(handles) => {
@@ -885,12 +936,10 @@ impl<A: DioxusComponentSync, B: DioxusComponentSync> crate::query::single::Singl
             crate::query::component::ComponentMirrorSignal::from_resolved(
                 a_signal,
                 |component: &A| component,
-                |err| err,
             ),
             crate::query::component::ComponentMirrorSignal::from_resolved(
                 b_signal,
                 |component: &B| component,
-                |err| err,
             ),
         )
     }
@@ -1093,8 +1142,8 @@ impl<Q: MirrorQueryData + 'static, F: QueryFilter + 'static> MirrorQuerySignalHa
     }
 }
 
-/// Create or fetch a mirrored query signal.
-pub fn use_bevy_query<Q: DioxusQuerySync + 'static, F: QueryFilter + 'static>()
+/// Create or fetch the unfiltered mirrored query handle.
+pub fn use_bevy_query_handle<Q: DioxusQuerySync + 'static, F: QueryFilter + 'static>()
 -> MirrorQuerySignalHandle<Q, F> {
     let ctx = use_context::<CommandQueueSender>();
 
@@ -1142,7 +1191,7 @@ pub fn use_bevy_query<Q: DioxusQuerySync + 'static, F: QueryFilter + 'static>()
                     signal.state.forward_to(version, health_signal);
                     writer.set(Some(signal));
                 }
-                Err(_err) => warn!("use_bevy_query: {}", _err),
+                Err(_err) => warn!("use_bevy_query_handle: {}", _err),
             }
         }
     });

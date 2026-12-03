@@ -92,7 +92,8 @@ pub fn ToggleableAsset() -> Element {
             &mut ToggleMarker,
         ),
         (),
-    >();
+        _,
+    >(|(material, _), _| Some(material));
 
     let handle = use_memo(move || {
         colors
@@ -165,7 +166,9 @@ pub fn AssetCleanupDemo() -> Element {
 #[component]
 pub fn AssetColorPicker() -> Element {
     let colors =
-        use_bevy_query::<(Entity, &mut MeshMaterial3d<StandardMaterial>, &mut Marker), ()>();
+        use_bevy_query::<(Entity, &mut MeshMaterial3d<StandardMaterial>, &mut Marker), (), _>(
+            |(material, _), _| Some(material),
+        );
 
     // Reactive handle to the first material (if any)
     let handle = use_memo(move || colors.iter().next().map(|(_, mat, _)| mat.read().0.clone()));
