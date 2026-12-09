@@ -8,6 +8,7 @@ pub mod candidates;
 pub mod csv;
 pub mod isolation;
 pub mod manifest;
+pub mod payload;
 pub mod pin;
 pub mod publish;
 pub mod settle;

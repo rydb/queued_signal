@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use queued_signal_benches::candidates::{self, Candidate, Clock, DriveReport, FrameReader};
+use queued_signal_benches::candidates::{self, Candidate, Clock, DriveReport};
 use queued_signal_benches::csv::{Record, RunSink, Unit};
 use queued_signal_benches::isolation::{self, Args};
 use queued_signal_benches::manifest;
@@ -39,9 +39,9 @@ const REPS_FRAME: u32 = 10;
 const REPS_MULTI: u32 = 5;
 /// Reads in one tight repetition.
 const READS_TIGHT: usize = 20_000;
-/// Frames in one repetition of the frame reader.
+/// Frames in one repetition of the frame mode.
 const FRAMES: usize = 20;
-/// Frames in one repetition of the multi read frame reader.
+/// Frames in one repetition of the multi read frame mode.
 const MULTI_FRAMES: usize = 10;
 /// Reads of the same signal inside one frame.
 const MULTI_READS: usize = 10;
@@ -300,13 +300,9 @@ fn run_rep(
         let _ = pin::pin_current_thread(core);
     }
 
-    let mut warm_reader = cell.frame_reader();
     let warmup = if frames == 0 { WARMUP_READS } else { 1 };
     for _ in 0..warmup {
-        black_box(match warm_reader.as_mut() {
-            Some(reader) => reader.read(),
-            None => cell.read(),
-        });
+        black_box(cell.read());
     }
     start.wait();
 
@@ -320,15 +316,13 @@ fn run_rep(
     let bound = calibrate_bound();
 
     if frames == 0 {
-        let mut reader = cell.frame_reader();
         for _ in 0..reads_per_frame {
-            timed_read(&*cell, &mut reader, &mut samples, &mut over_bound, bound);
+            timed_read(&*cell, &mut samples, &mut over_bound, bound);
         }
     } else {
         for frame in 0..frames {
-            let mut reader = cell.frame_reader();
             for _ in 0..reads_per_frame {
-                timed_read(&*cell, &mut reader, &mut samples, &mut over_bound, bound);
+                timed_read(&*cell, &mut samples, &mut over_bound, bound);
             }
             if frame + 1 < frames {
                 std::thread::sleep(FRAME_GAP);
@@ -370,18 +364,9 @@ fn calibrate_bound() -> f64 {
 }
 
 /// Times one read, recording it and counting stalls against the repetition's bound.
-fn timed_read(
-    cell: &dyn Candidate,
-    reader: &mut Option<Box<dyn FrameReader>>,
-    samples: &mut Vec<f64>,
-    over_bound: &mut u64,
-    bound: f64,
-) {
+fn timed_read(cell: &dyn Candidate, samples: &mut Vec<f64>, over_bound: &mut u64, bound: f64) {
     let begin = Instant::now();
-    let sample = match reader.as_mut() {
-        Some(reader) => reader.read(),
-        None => cell.read(),
-    };
+    let sample = cell.read();
     black_box(sample);
     let ns = begin.elapsed().as_nanos() as f64;
     if ns > bound {

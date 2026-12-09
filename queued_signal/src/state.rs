@@ -16,12 +16,13 @@
 use dioxus::prelude::*;
 use dioxus::signals::Signal;
 use dioxus_core::Task;
-use kovan::{Guard, pin};
+use kovan::Guard;
 use parking_lot::Mutex;
 use std::any::Any;
 use std::fmt::{Debug, Display};
 use std::marker::PhantomData;
 use std::ops::Deref;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -295,16 +296,6 @@ impl<T: Clone + Send + Sync + 'static, D: ?Sized + 'static> QueuedState<T, D> {
         TrackedReadGuard::new(guard)
     }
 
-    /// Pins the current generation once and reuses the pin across a frame.
-    pub fn frame_read(&self) -> FrameRead<T, D> {
-        FrameRead {
-            state: self.clone(),
-            epoch: None,
-            ptr: std::ptr::null(),
-            version: 0,
-        }
-    }
-
     /// Projects the current value without registering a reader.
     pub fn read_cached<U, F>(&self, f: F) -> ProjectedReadGuard<U>
     where
@@ -512,65 +503,6 @@ impl<D: ?Sized + 'static> QueuedStateDyn<D> {
                 tokio::task::yield_now().await;
             }
         })
-    }
-}
-
-/// A pin held across one frame.
-///
-/// The scope takes one pin when it first reads and keeps it until the scope drops. Each refresh
-/// loads the published node once, and the node holds the version with the value, so a frame read
-/// is one dereference into one line rather than a version word plus a node.
-pub struct FrameRead<T, D = dyn Any>
-where
-    T: Clone + Send + Sync + 'static,
-    D: ?Sized + 'static,
-{
-    state: QueuedState<T, D>,
-    epoch: Option<Guard>,
-    ptr: *const T,
-    version: u64,
-}
-
-impl<T, D> FrameRead<T, D>
-where
-    T: Clone + Send + Sync + 'static,
-    D: ?Sized + 'static,
-{
-    /// Reads the newest value under the scope's existing pin.
-    pub fn read(&mut self) -> &T {
-        self.refresh();
-        // SAFETY: the scope keeps the epoch pinned, and the node behind the pointer was loaded
-        // under that pin, so the value stays alive for the borrow.
-        unsafe { &*self.ptr }
-    }
-
-    /// Reads the newest value and records the reader in the slot array.
-    pub fn read_tracked(&mut self) -> &T {
-        self.refresh();
-        if let Some(context) = ReactiveContext::current() {
-            self.state.slots.join(context, self.version);
-        }
-        // SAFETY: as in `read`.
-        unsafe { &*self.ptr }
-    }
-
-    /// Version of the generation this scope holds.
-    pub fn version(&self) -> u64 {
-        self.version
-    }
-
-    /// Pins once for the scope and reads the published node.
-    fn refresh(&mut self) {
-        if self.epoch.is_none() {
-            self.epoch = Some(pin());
-        }
-        let guard = self
-            .epoch
-            .as_ref()
-            .expect("a frame read pins before it loads");
-        let (ptr, version) = self.state.cell.load_typed_under(guard);
-        self.ptr = ptr;
-        self.version = version;
     }
 }
 
@@ -844,7 +776,7 @@ impl Drop for SharedOwner {
 pub struct SharedGuard<T: Send + Sync + 'static> {
     ptr: *const T,
     version: u64,
-    owner: Arc<SharedOwner>,
+    owner: Rc<SharedOwner>,
     _marker: PhantomData<T>,
 }
 
@@ -853,7 +785,7 @@ impl<T: Send + Sync + 'static> Clone for SharedGuard<T> {
         Self {
             ptr: self.ptr,
             version: self.version,
-            owner: Arc::clone(&self.owner),
+            owner: Rc::clone(&self.owner),
             _marker: PhantomData,
         }
     }
@@ -887,7 +819,7 @@ impl<T: Send + Sync + 'static> SharedGuard<T> {
         Self {
             ptr,
             version,
-            owner: Arc::new(SharedOwner {
+            owner: Rc::new(SharedOwner {
                 _epoch: Some(epoch),
                 keep: std::ptr::null_mut(),
                 drop_keep: None,
@@ -902,7 +834,7 @@ impl<T: Send + Sync + 'static> SharedGuard<T> {
         Self {
             ptr,
             version: 0,
-            owner: Arc::new(SharedOwner {
+            owner: Rc::new(SharedOwner {
                 _epoch: None,
                 keep: ptr as *mut (),
                 drop_keep: Some(drop_owned::<T>),
@@ -919,7 +851,7 @@ impl<T: Send + Sync + 'static> SharedGuard<T> {
         SharedGuard {
             ptr,
             version: self.version,
-            owner: Arc::clone(&self.owner),
+            owner: Rc::clone(&self.owner),
             _marker: PhantomData,
         }
     }

@@ -12,6 +12,8 @@ parking_lot = {workspace = true}
 flume = {workspace = true}
 allocation-counter = {workspace = true}
 libc = {workspace = true}
+serde = {workspace = true}
+postcard = {workspace = true}
 serde_json = {workspace = true}
 charton = {workspace = true}
 

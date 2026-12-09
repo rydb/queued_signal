@@ -909,17 +909,6 @@ impl<T: Send + Sync + 'static, D: ?Sized + 'static> AtomCoerceHandle<T, D> {
         RcuGuardTyped::new(&self.shared)
     }
 
-    /// Reads the current value under a pin the caller already holds.
-    ///
-    /// Returns the value pointer and the version of the same node, so a frame scope reuses one pin
-    /// across a frame and reads the version with the value in one line.
-    pub(crate) fn load_typed_under(&self, guard: &Guard) -> (*const T, u64) {
-        let (value, version) = self.shared.atom.load_parts_under(guard);
-        // SAFETY: the pin keeps the node that holds the value alive.
-        let ptr = unsafe { std::ptr::addr_of!((*value).value) };
-        (ptr, version)
-    }
-
     /// Reclamation counters for this cell.
     pub fn reclaim_health(&self) -> &ReclaimHealth {
         self.shared.atom.reclaim_health()

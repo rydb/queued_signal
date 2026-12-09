@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use queued_signal::state::{FrameRead, QueuedSignal, WriterDriver};
+use queued_signal::state::{QueuedSignal, WriterDriver};
 
-use super::{Candidate, Clock, DriveReport, FrameReader, Sample, Submitter};
+use super::{Candidate, Clock, DriveReport, Sample, Submitter};
 use crate::publish::{NO_PUBLISH, PublishProbe, PublishSamples, WriterProbe};
 use crate::stats::{self, Stats};
 
@@ -411,17 +411,6 @@ impl Submitter for RingWriter {
     }
 }
 
-/// Frame scoped reader over the signal.
-struct SignalFrameReader {
-    frame: FrameRead<Sample>,
-}
-
-impl FrameReader for SignalFrameReader {
-    fn read(&mut self) -> u64 {
-        self.frame.read().seq
-    }
-}
-
 impl Candidate for RingsCandidate {
     fn id(&self) -> &'static str {
         "b8"
@@ -457,13 +446,6 @@ impl Candidate for RingsCandidate {
 
     fn read(&self) -> u64 {
         self.signal.state.read().seq
-    }
-
-    fn frame_reader(&self) -> Option<Box<dyn FrameReader>> {
-        let reader = SignalFrameReader {
-            frame: self.signal.state.frame_read(),
-        };
-        Some(Box::new(reader))
     }
 
     fn drain_probe(&self, samples: usize) -> Option<Stats> {

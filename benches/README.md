@@ -51,7 +51,7 @@ small sampling and one repetition, and is what continuous integration runs.
 
 ## Results
 
-The `report` binary also checks the E4 frame read. When both `b7-frame.csv` and `b6r-frame.csv`
+The `report` binary also checks the E4 frame row. When both `b7-frame.csv` and `b6r-frame.csv`
 exist, the b7 p50 at eight writers must stay under six times the b6r p50 at the same count, or
 the command exits nonzero. The two rows run in the same pass, so machine drift cancels.
 

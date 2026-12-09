@@ -205,7 +205,7 @@ where
     }
 }
 
-impl<'a, Q, F, U> IntoIterator for &'a RootCollection<Q, F, U>
+impl<Q, F, U> IntoIterator for &RootCollection<Q, F, U>
 where
     Q: DioxusQuerySync + SharedQueryData + 'static,
     F: QueryFilter + 'static,
@@ -484,12 +484,12 @@ where
             let Some(stamp) = source.item_stamp(entity) else {
                 continue;
             };
-            if let Some(entry) = cache.get(&entity) {
-                if entry.stamp == stamp {
-                    present.insert(entity);
-                    order.push(entity);
-                    continue;
-                }
+            if let Some(entry) = cache.get(&entity)
+                && entry.stamp == stamp
+            {
+                present.insert(entity);
+                order.push(entity);
+                continue;
             }
             let Some(guard) = source.pin_item(entity) else {
                 continue;

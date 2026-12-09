@@ -44,6 +44,8 @@ bevy_ptr = {version = "0.20"}
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 allocation-counter = "0.8.1"
 libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["alloc"] }
 serde_json = "1"
 charton = "0.9"
 glam = {version = "0.32"}

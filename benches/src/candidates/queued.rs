@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use queued_signal::state::{FrameRead, QueuedSignal, WriterDriver};
+use queued_signal::state::{QueuedSignal, WriterDriver};
 
-use super::{Candidate, Clock, DriveReport, FrameReader, Sample, Submitter};
+use super::{Candidate, Clock, DriveReport, Sample, Submitter};
 use crate::publish::{NO_PUBLISH, PublishProbe, PublishSamples, WriterProbe};
 
 /// How often the runner drains and publishes, matching the hub's frame cadence.
@@ -181,17 +181,6 @@ impl Submitter for QueuedWriter {
     }
 }
 
-/// Frame scoped reader over the signal.
-struct SignalFrameReader {
-    frame: FrameRead<Sample>,
-}
-
-impl FrameReader for SignalFrameReader {
-    fn read(&mut self) -> u64 {
-        self.frame.read().seq
-    }
-}
-
 impl Candidate for QueuedCandidate {
     fn id(&self) -> &'static str {
         "b7"
@@ -226,13 +215,6 @@ impl Candidate for QueuedCandidate {
 
     fn read(&self) -> u64 {
         self.signal.state.read().seq
-    }
-
-    fn frame_reader(&self) -> Option<Box<dyn FrameReader>> {
-        let reader = SignalFrameReader {
-            frame: self.signal.state.frame_read(),
-        };
-        Some(Box::new(reader))
     }
 
     fn retained(&self) -> u64 {

@@ -245,10 +245,10 @@ where
     };
     let version = guard.pinned_version();
 
-    if let Some(version) = version {
-        if ctx.version == Some(version) {
-            return false;
-        }
+    if let Some(version) = version
+        && ctx.version == Some(version)
+    {
+        return false;
     }
 
     let next = guard.try_project_opt(|item| (ctx.project)(item));
@@ -290,15 +290,15 @@ where
     };
     let version = guard.pinned_version();
 
-    if let (Some(version), Some(address)) = (version, ctx.address) {
-        if ctx.version == Some(version) {
-            // SAFETY: the pinned version proves address lies in this generation.
-            if unsafe { guard.rebind::<T>(address) }.is_some() {
-                // The source is unchanged, so the mapped output is unchanged.
-                return false;
-            }
+    if let (Some(version), Some(address)) = (version, ctx.address)
+        && ctx.version == Some(version)
+    {
+        // SAFETY: the pinned version proves address lies in this generation.
+        if unsafe { guard.rebind::<T>(address) }.is_some() {
+            // The source is unchanged, so the mapped output is unchanged.
             return false;
         }
+        return false;
     }
 
     let next = guard.try_project_opt(|item| (ctx.extract)(item));
@@ -575,7 +575,7 @@ where
     let slot: CopyValue<Option<Project<V>>> = use_hook(|| CopyValue::new(None));
     let mut created = use_signal(|| 0u64);
 
-    let _ = use_hook(|| {
+    use_hook(|| {
         if let Some(project) = build_strict(entity, source, &pending, version) {
             *slot.write_unchecked() = Some(project);
         }
@@ -584,16 +584,16 @@ where
     use_effect(move || {
         let _ = publish.read();
         let _ = membership.read();
-        if slot.read().is_none() {
-            if let Some(project) = build_strict(entity, source, &pending, version) {
-                *slot.write_unchecked() = Some(project);
-                created += 1;
-            }
+        if slot.read().is_none()
+            && let Some(project) = build_strict(entity, source, &pending, version)
+        {
+            *slot.write_unchecked() = Some(project);
+            created += 1;
         }
-        if let Some(project) = *slot.read() {
-            if project.refresh() {
-                version += 1;
-            }
+        if let Some(project) = *slot.read()
+            && project.refresh()
+        {
+            version += 1;
         }
     });
 
@@ -788,7 +788,7 @@ where
     let slot: CopyValue<Option<Project<V>>> = use_hook(|| CopyValue::new(None));
     let mut created = use_signal(|| 0u64);
 
-    let _ = use_hook(|| {
+    use_hook(|| {
         if let Some(project) = build_field_opt(parent, &pending, version) {
             *slot.write_unchecked() = Some(project);
         }
@@ -796,16 +796,16 @@ where
 
     use_effect(move || {
         let _ = parent.read();
-        if slot.read().is_none() {
-            if let Some(project) = build_field_opt(parent, &pending, version) {
-                *slot.write_unchecked() = Some(project);
-                created += 1;
-            }
+        if slot.read().is_none()
+            && let Some(project) = build_field_opt(parent, &pending, version)
+        {
+            *slot.write_unchecked() = Some(project);
+            created += 1;
         }
-        if let Some(project) = *slot.read() {
-            if project.refresh() {
-                version += 1;
-            }
+        if let Some(project) = *slot.read()
+            && project.refresh()
+        {
+            version += 1;
         }
     });
 

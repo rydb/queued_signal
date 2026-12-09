@@ -81,12 +81,6 @@ pub trait Submitter: Send + Sync {
     }
 }
 
-/// Reader that keeps one pin and reuses it while the published version is unchanged.
-pub trait FrameReader {
-    /// Reads the newest sequence.
-    fn read(&mut self) -> u64;
-}
-
 /// Result of one driver pass.
 #[derive(Debug, Default)]
 pub struct DriveReport {
@@ -139,11 +133,6 @@ pub trait Candidate: Send + Sync {
 
     /// Reads the newest published sequence.
     fn read(&self) -> u64;
-
-    /// A frame scoped reader, when the design offers one.
-    fn frame_reader(&self) -> Option<Box<dyn FrameReader>> {
-        None
-    }
 
     /// Times an idle resolver pass, when the design can isolate one.
     ///

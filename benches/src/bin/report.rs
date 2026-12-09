@@ -45,11 +45,11 @@ const HEADLINE_PRODUCERS: f64 = 8.0;
 /// Subscribers the headline fan out column uses.
 const HEADLINE_SUBSCRIBERS: f64 = 1_024.0;
 
-/// Largest frame read p99 at eight writers that the report accepts, in nanoseconds.
+/// Largest frame row p99 at eight writers that the report accepts, in nanoseconds.
 ///
 /// This is the same microsecond that E4 counts as an over-bound read, so the guard reuses the
 /// experiment's own stall definition instead of a hand picked ratio.
-const FRAME_READ_BOUND_NS: f64 = 1_000.0;
+const FRAME_LATENCY_BOUND_NS: f64 = 1_000.0;
 
 fn main() {
     let run_dir = match parse_run() {
@@ -119,10 +119,10 @@ fn main() {
         }
     }
 
-    let frame_bound = frame_read_bound(&run_dir);
+    let frame_bound = frame_latency_bound(&run_dir);
     if let Some((b7, reference)) = frame_bound {
         summary.push_str(&format!(
-            "- Frame read bound: b7 p99 {b7:.0} ns at eight writers, beside b6r p50 {reference:.0} ns, limit {FRAME_READ_BOUND_NS:.0} ns\n"
+            "- Frame latency bound: b7 p99 {b7:.0} ns at eight writers, beside b6r p50 {reference:.0} ns, limit {FRAME_LATENCY_BOUND_NS:.0} ns\n"
         ));
     }
 
@@ -131,10 +131,10 @@ fn main() {
     eprintln!("[report] wrote {}", summary_path.display());
 
     if let Some((b7, _)) = frame_bound
-        && b7 > FRAME_READ_BOUND_NS
+        && b7 > FRAME_LATENCY_BOUND_NS
     {
         eprintln!(
-            "[report] frame read regression: b7 frame p99 {b7:.0} ns at eight writers is over the {FRAME_READ_BOUND_NS:.0} ns bound"
+            "[report] frame latency regression: b7 frame p99 {b7:.0} ns at eight writers is over the {FRAME_LATENCY_BOUND_NS:.0} ns bound"
         );
         std::process::exit(1);
     }
@@ -159,7 +159,7 @@ fn median_metric(path: &Path, metric: &str, param: f64, column: usize) -> Option
 }
 
 /// b7 frame p99 and b6r frame p50 at eight writers, when both rows are present.
-fn frame_read_bound(run_dir: &Path) -> Option<(f64, f64)> {
+fn frame_latency_bound(run_dir: &Path) -> Option<(f64, f64)> {
     let e4 = run_dir.join("e4");
     let b7 = median_metric(&e4.join("b7-frame.csv"), "read", HEADLINE_PRODUCERS, 9)?;
     let reference = median_metric(&e4.join("b6r-frame.csv"), "read", HEADLINE_PRODUCERS, 8)?;

@@ -61,11 +61,9 @@ The tracked read joins the subscriber slot array, and version and health loads u
 
 | Operation | p50 | p99 | p999 | min | max |
 |---|---:|---:|---:|---:|---:|
-| frame read, cold | 90.00 ns | 251.00 ns | 271.00 ns | 50.00 ns | 271.00 ns |
 | peek version, cold | 50.00 ns | 91.00 ns | 140.00 ns | 20.00 ns | 140.00 ns |
 | pin and load, cold | 90.00 ns | 261.00 ns | 320.00 ns | 40.00 ns | 320.00 ns |
 | tracked read, cold | 111.00 ns | 281.00 ns | 351.00 ns | 40.00 ns | 351.00 ns |
-| frame read, 10 per frame | 8.10 ns | 17.00 ns | 55.20 ns | 5.00 ns | 55.20 ns |
 
 ## Summary
 
@@ -73,5 +71,3 @@ The tracked read joins the subscriber slot array, and version and health loads u
 - A cached projection costs 3.89 ns, about 90 percent of the tracked read.
 - Peeking the version costs 1.20 ns and reading health costs 1.68 ns, both one atomic load.
 - A publish with no waiting receiver costs 6.48 ns, and the same publish with one waiting receiver costs 52.32 ns, so the version send costs 45.84 ns. A value publish with the gate closed costs 36.62 ns, and the typed store alone costs 19.53 ns.
-- A cold frame read costs 90.00 ns, a cold pin and load 90.00 ns, and a cold version peek 50.00 ns.
-- Ten reads of one signal in a frame cost 8.10 ns each with one pin.

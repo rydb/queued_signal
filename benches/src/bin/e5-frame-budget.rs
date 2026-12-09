@@ -13,7 +13,7 @@ use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use allocation_counter::measure;
-use queued_signal::state::{FrameRead, QueuedSignal, QueuedState, WriterDriver};
+use queued_signal::state::{QueuedSignal, QueuedState, WriterDriver};
 use queued_signal_benches::FRAME_BUDGET_NS;
 use queued_signal_benches::candidates::{self, Candidate, Clock, DriveReport, Sample, Submitter};
 use queued_signal_benches::csv::{Record, RunSink, Unit};
@@ -23,7 +23,7 @@ use queued_signal_benches::pin::PinMap;
 use queued_signal_benches::stats;
 
 /// Designs in the sweep.
-const CANDIDATES: [&str; 4] = ["b4", "b5", "b7", "b7f"];
+const CANDIDATES: [&str; 3] = ["b4", "b5", "b7"];
 /// Signals on the surface.
 const SIGNALS: [usize; 5] = [1, 10, 100, 500, 2_000];
 /// Operations submitted per signal per frame.
@@ -90,8 +90,6 @@ enum Reader {
     Cells(Vec<Arc<dyn Candidate>>),
     /// Designs where every read pins again.
     Queued(Vec<QueuedState<Sample>>),
-    /// Designs where a panel keeps one scope per signal and reuses its pin.
-    Scoped(Vec<FrameRead<Sample>>),
 }
 
 impl Reader {
@@ -100,7 +98,6 @@ impl Reader {
         match self {
             Reader::Cells(cells) => cells[index].read(),
             Reader::Queued(states) => states[index].read().seq,
-            Reader::Scoped(scopes) => scopes[index].read().seq,
         }
     }
 }
@@ -183,9 +180,6 @@ fn write_caveats(sink: &RunSink) {
         "b7: every panel read pins again and joins the slot array before it loads the value\n",
     );
     out.push_str(
-        "b7f: each panel keeps one frame scope per signal, so the pin is reused while the version holds\n",
-    );
-    out.push_str(
         "all rows: the panels are loops on one thread, so panel count is a read count, not more threads\n",
     );
     out.push_str(
@@ -246,7 +240,7 @@ fn build(candidate: &str, signals: usize) -> (Drain, Reader, Vec<Box<dyn Submitt
             let drain_cells = cells.clone();
             (Drain::Cells(drain_cells), Reader::Cells(cells), submitters)
         }
-        "b7" | "b7f" => {
+        "b7" => {
             let mut drivers = Vec::with_capacity(signals);
             let mut states = Vec::with_capacity(signals);
             let mut submitters = Vec::with_capacity(signals);
@@ -262,13 +256,7 @@ fn build(candidate: &str, signals: usize) -> (Drain, Reader, Vec<Box<dyn Submitt
                 states.push(state);
                 drivers.push(driver);
             }
-            let reader = if candidate == "b7f" {
-                let scopes = states.iter().map(|state| state.frame_read()).collect();
-                Reader::Scoped(scopes)
-            } else {
-                Reader::Queued(states)
-            };
-            (Drain::Queued(drivers), reader, submitters)
+            (Drain::Queued(drivers), Reader::Queued(states), submitters)
         }
         _ => panic!("no candidate named {candidate}"),
     }

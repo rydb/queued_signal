@@ -183,17 +183,6 @@ fn write_report(rows: &[(&'static str, String, Stats)]) -> std::io::Result<PathB
         "- A publish with no waiting receiver costs {gate:.2} ns, and the same publish with one waiting receiver costs {notify:.2} ns, so the version send costs {:.2} ns. A value publish with the gate closed costs {publish_value:.2} ns, and the typed store alone costs {store:.2} ns.\n",
         notify - gate
     ));
-    let frame_cold = find(rows, "frame read, cold").p50;
-    let pin_cold = find(rows, "pin and load, cold").p50;
-    let peek_cold = find(rows, "peek version, cold").p50;
-    let multi = find(rows, "frame read, 10 per frame").p50;
-    out.push_str(&format!(
-        "- A cold frame read costs {frame_cold:.2} ns, a cold pin and load {pin_cold:.2} ns, and a cold version peek {peek_cold:.2} ns.\n"
-    ));
-    out.push_str(&format!(
-        "- Ten reads of one signal in a frame cost {multi:.2} ns each with one pin.\n"
-    ));
-
     fs::write(&path, out)?;
     Ok(path)
 }
@@ -381,14 +370,6 @@ fn baseline_read_write_costs() {
             }
         });
 
-        let mut scope = state.frame_read();
-        rows.push((
-            "Frame cadence",
-            "frame read, cold".to_owned(),
-            cold_stats(&mut || {
-                black_box(scope.read());
-            }),
-        ));
         rows.push((
             "Frame cadence",
             "peek version, cold".to_owned(),
@@ -411,23 +392,6 @@ fn baseline_read_write_costs() {
                 let guard = state.read();
                 black_box(&*guard);
             }),
-        ));
-
-        // Ten reads of one signal inside one frame, served from the scope's single pin.
-        let mut multi = state.frame_read();
-        let mut multi_samples = Vec::with_capacity(SAMPLES);
-        for _ in 0..SAMPLES {
-            std::thread::sleep(Duration::from_millis(1));
-            let start = Instant::now();
-            for _ in 0..10 {
-                black_box(multi.read());
-            }
-            multi_samples.push(start.elapsed().as_nanos() as f64 / 10.0);
-        }
-        rows.push((
-            "Frame cadence",
-            "frame read, 10 per frame".to_owned(),
-            finish(multi_samples),
         ));
 
         stop.store(true, Ordering::Release);
