@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use queued_signal::state::{QueuedSignal, WriterDriver};
+use queued_signal::state::{QueuedSignal, SharedWriterDriver};
 
 use super::{Candidate, Clock, DriveReport, Sample, Submitter};
 use crate::publish::{NO_PUBLISH, PublishProbe, PublishSamples, WriterProbe};
@@ -293,13 +293,13 @@ pub fn new_rings_probed() -> RingsCandidate {
 
 /// Builds the signal, the queues, the resolver thread, and an optional publish probe.
 fn build(probe: Option<Arc<PublishProbe>>) -> RingsCandidate {
-    let driver = WriterDriver::<Sample>::new(Sample {
+    let driver = SharedWriterDriver::<Sample>::new(Sample {
         seq: 0,
         submitted_ns: 0,
     });
-    let state = driver.queued_state.clone();
-    let op_tx = driver.op_tx.clone();
-    let driver = Arc::new(Mutex::new(driver));
+    let state = driver.queued_state().clone();
+    let op_tx = driver.op_tx().clone();
+    let driver = Arc::new(driver);
     let signal = QueuedSignal::from_parts(state, Some(driver.clone()), op_tx);
     let rings = Arc::new(RingSet::default());
     let observed = Arc::new(Observed::default());
@@ -346,10 +346,10 @@ fn build(probe: Option<Arc<PublishProbe>>) -> RingsCandidate {
                 }
                 let had_work = newest.is_some() || !mutations.is_empty();
                 if had_work {
-                    let mut held = runner_driver.lock();
+                    let held = runner_driver.as_ref();
                     let mut value = match newest {
                         Some(sample) => sample,
-                        None => *held.queued_state.read(),
+                        None => *held.queued_state().read(),
                     };
                     for op in mutations.drain(..) {
                         op(&mut value);

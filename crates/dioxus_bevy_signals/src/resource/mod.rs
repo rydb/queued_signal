@@ -10,9 +10,8 @@ use bevy_ecs::world::CommandQueue;
 use dioxus_core::{IntoAttributeValue, IntoDynNode};
 use dioxus_hooks::{use_context, use_future, use_memo, use_signal};
 use dioxus_signals::{Memo, ReadableExt, Signal, WritableExt};
-use parking_lot::Mutex;
 use queued_signal::state::{
-    HealthStatus, Op, ProjectedReadGuard, QueuedSignal, TrackedReadGuard, WriterDriver,
+    HealthStatus, Op, ProjectedReadGuard, QueuedSignal, SharedWriterDriver, TrackedReadGuard,
 };
 use std::any::TypeId;
 use std::collections::HashSet;
@@ -51,7 +50,7 @@ impl Display for ResourceNoneState {
 
 /// Write driver for ticking resource signal updates.
 #[derive(Resource)]
-pub struct ResourceWriteDriver<T: ResourceDioxusSync>(pub Arc<Mutex<WriterDriver<T>>>);
+pub struct ResourceWriteDriver<T: ResourceDioxusSync>(pub Arc<SharedWriterDriver<T>>);
 
 struct RequestBevyResource<T: ResourceDioxusSync> {
     response_tx: oneshot::Sender<QueuedSignal<T>>,
@@ -86,11 +85,11 @@ impl<T: ResourceDioxusSync> Command for RequestBevyResource<T> {
                     return;
                 };
 
-                let driver = WriterDriver::new(resource.clone());
-                let op_tx = driver.op_tx.clone();
-                let queued_state = driver.queued_state.clone();
+                let driver = SharedWriterDriver::new(resource.clone());
+                let op_tx = driver.op_tx().clone();
+                let queued_state = driver.queued_state().clone();
 
-                let driver_arc = Arc::new(Mutex::new(driver));
+                let driver_arc = Arc::new(driver);
 
                 let signal =
                     QueuedSignal::from_parts(queued_state, Some(driver_arc.clone()), op_tx);
@@ -115,10 +114,10 @@ impl<T: ResourceDioxusSync> Command for RequestBevyResource<T> {
 /// Sync bevy <-> dioxus resource values
 fn sync_resource<T: ResourceDioxusSync>(
     mut resource: ResMut<T>,
-    driver: Res<ResourceWriteDriver<T>>,
+    driver: ResMut<ResourceWriteDriver<T>>,
 ) {
     let bevy_changed = resource.is_changed();
-    let mut guard = driver.0.lock();
+    let guard = driver.0.as_ref();
     let ops = guard.drain_ops();
     let has_dioxus_ops = !ops.is_empty();
 
@@ -129,7 +128,7 @@ fn sync_resource<T: ResourceDioxusSync>(
 
     // One subscriber pass per publish, so a scope that stops reading is pruned after
     // PRUNE_AFTER_PASSES publishes instead of on every frame.
-    guard.queued_state.begin_pass();
+    guard.queued_state().begin_pass();
 
     if bevy_changed {
         // Bevy wins authoritative ops; only relative adds compose.

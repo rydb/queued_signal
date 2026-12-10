@@ -3,6 +3,7 @@
 //! The type mirrors one scene node, so a serialized value carries the fields a bridge would
 //! actually copy. Owned strings let both codecs decode a fresh value per surface.
 
+use bevy_ecs::prelude::Component;
 use serde::{Deserialize, Serialize};
 
 /// Label length of the small variant.
@@ -15,7 +16,7 @@ const LARGE_LABEL: usize = 512;
 const LARGE_TAG: usize = 64;
 
 /// One scene node crossing the engine and UI boundary.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Component, Serialize, Deserialize)]
 pub struct Payload {
     /// Frame sequence.
     pub seq: u64,
@@ -33,6 +34,41 @@ pub struct Payload {
     pub layer: u64,
     /// Search and grouping tags.
     pub tags: [String; 3],
+}
+
+/// One scene node mirrored for a UI surface.
+#[derive(Debug)]
+pub struct Mirror {
+    /// Frame sequence.
+    pub seq: u64,
+    /// Submission time on the row clock.
+    pub submitted_ns: u64,
+    /// Human readable node name.
+    pub label: String,
+    /// Position and rotation summary.
+    pub pose: [f32; 4],
+    /// Node scale.
+    pub scale: [f32; 3],
+    /// Visibility flag.
+    pub visible: bool,
+    /// Render layer.
+    pub layer: u64,
+    /// Search and grouping tags.
+    pub tags: [String; 3],
+}
+
+/// Copies every field of one payload into a mirror.
+pub fn materialize(source: &Payload) -> Mirror {
+    Mirror {
+        seq: source.seq,
+        submitted_ns: source.submitted_ns,
+        label: source.label.clone(),
+        pose: source.pose,
+        scale: source.scale,
+        visible: source.visible,
+        layer: source.layer,
+        tags: source.tags.clone(),
+    }
 }
 
 impl Payload {

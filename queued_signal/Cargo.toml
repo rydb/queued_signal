@@ -17,7 +17,6 @@ dioxus-signals = {workspace = true}
 flume = {workspace = true}
 tokio = {workspace = true, features = ["rt", "time", "sync", "macros"]}
 kovan = {workspace = true}
-parking_lot = {workspace = true}
 queued_signal_tracing = { workspace = true }
 
 [features]

@@ -17,8 +17,8 @@ use dioxus::prelude::*;
 use dioxus::signals::Signal;
 use dioxus_core::Task;
 use kovan::Guard;
-use parking_lot::Mutex;
 use std::any::Any;
+use std::cell::UnsafeCell;
 use std::fmt::{Debug, Display};
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -1293,6 +1293,113 @@ impl<T: Clone + Send + Sync + 'static + EraseMut<D>, D: ?Sized + 'static> Writer
     }
 }
 
+/// Shared, lock free handle to one [`WriterDriver`].
+///
+/// A signal's schedule is the only place that advances the driver, and every tick site holds
+/// exclusive access to the container that owns this handle. The handle therefore carries one
+/// logical writer behind a shared reference, so ticking needs no blocking lock.
+///
+/// The owner must advance the driver from one thread at a time. Every tick site owns its container
+/// exclusively, or is the signal's single schedule thread, which bounds the writers.
+pub struct SharedWriterDriver<
+    T: Clone + Send + Sync + 'static + EraseMut<D>,
+    D: ?Sized + 'static = dyn Any,
+> {
+    /// The one driver this handle publishes through.
+    inner: UnsafeCell<WriterDriver<T, D>>,
+}
+
+// SAFETY: The wrapped driver is advanced only through [`SharedWriterDriver::with_mut`], which the
+// single writer bound above makes exclusive. Reads that cross threads use the atomically shared
+// read state inside the driver, never this cell, so a shared handle carries no unsynchronized
+// access.
+unsafe impl<T: Clone + Send + Sync + 'static + EraseMut<D>, D: ?Sized + 'static> Sync
+    for SharedWriterDriver<T, D>
+{
+}
+
+impl<T: Clone + Send + Sync + 'static + EraseMut<D>, D: ?Sized + 'static>
+    SharedWriterDriver<T, D>
+{
+    /// Wraps a fresh driver around an initial value.
+    pub fn new(initial: T) -> Self {
+        Self::from_driver(WriterDriver::new(initial))
+    }
+
+    /// Wraps an existing driver.
+    pub fn from_driver(driver: WriterDriver<T, D>) -> Self {
+        Self {
+            inner: UnsafeCell::new(driver),
+        }
+    }
+
+    /// Lock free write handle for the signal.
+    pub fn op_tx(&self) -> &WriteQueues<T, D> {
+        // SAFETY: `op_tx` is the lock free writer and a resolve never replaces it.
+        unsafe { &(*self.inner.get()).op_tx }
+    }
+
+    /// Lock free read side of the signal.
+    pub fn queued_state(&self) -> &QueuedState<T, D> {
+        // SAFETY: The read side is atomically shared and a resolve never replaces it.
+        unsafe { &(*self.inner.get()).queued_state }
+    }
+
+    /// Runs one resolve pass.
+    pub fn tick(&self, publish_interval: Duration) {
+        self.with_mut(|driver| driver.tick(publish_interval));
+    }
+
+    /// Drains every queue and returns the pending operations in merge order.
+    pub fn drain_ops(&self) -> DrainedOps<T, D> {
+        self.with_mut(|driver| driver.drain_ops())
+    }
+
+    /// Stores a value and publishes a new version.
+    pub fn publish_value(&self, value: T) {
+        self.with_mut(|driver| driver.publish_value(value));
+    }
+
+    /// Reads the current value through an owned guard.
+    pub fn read(&self) -> RcuGuard<T, D> {
+        self.with_mut(|driver| driver.read())
+    }
+
+    /// Recomputes and publishes the current health status.
+    pub fn update_health(&self) {
+        self.with_mut(|driver| driver.update_health());
+    }
+
+    /// Submits whatever this thread has retired.
+    pub fn submit_pending(&self) {
+        self.with_mut(|driver| driver.submit_pending());
+    }
+
+    /// Drops queued writes and enqueues a full replacement.
+    pub fn write_absolute(&self, value: T) {
+        self.with_mut(|driver| driver.write_absolute(value));
+    }
+
+    /// Runs `f` against the one writer behind this handle.
+    fn with_mut<R>(&self, f: impl FnOnce(&mut WriterDriver<T, D>) -> R) -> R {
+        // SAFETY: Callers reach this through one logical writer. Every tick site owns its container
+        // exclusively, or is the signal's single schedule thread, so no other access aliases the
+        // driver while this block runs.
+        f(unsafe { &mut *self.inner.get() })
+    }
+}
+
+impl<T: Debug + Clone + Send + Sync + 'static + EraseMut<D>, D: ?Sized + 'static> Debug
+    for SharedWriterDriver<T, D>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let driver = self.with_mut(|driver| format!("{driver:?}"));
+        f.debug_struct("SharedWriterDriver")
+            .field("driver", &driver)
+            .finish()
+    }
+}
+
 /// A signal providing borrow reads and queued writes.
 pub struct QueuedSignal<
     T: Clone + Send + Sync + 'static + EraseMut<D>,
@@ -1301,7 +1408,7 @@ pub struct QueuedSignal<
     /// The read-side state that consumers subscribe to.
     pub state: QueuedState<T, D>,
     // keep the writer alive as long as this signal exists
-    _driver: Option<Arc<Mutex<WriterDriver<T, D>>>>,
+    _driver: Option<Arc<SharedWriterDriver<T, D>>>,
     op_tx: WriteQueues<T, D>,
 }
 
@@ -1342,7 +1449,7 @@ impl<T: Clone + Send + Sync + 'static + EraseMut<D>, D: ?Sized + 'static> Queued
     /// Assemble a QueuedSignal from its constituent parts.
     pub fn from_parts(
         state: QueuedState<T, D>,
-        driver: Option<Arc<Mutex<WriterDriver<T, D>>>>,
+        driver: Option<Arc<SharedWriterDriver<T, D>>>,
         op_tx: WriteQueues<T, D>,
     ) -> Self {
         Self {

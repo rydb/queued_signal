@@ -44,9 +44,9 @@ use bevy_ecs::{
 use dioxus_core::use_drop;
 use dioxus_hooks::{use_context, use_effect, use_future, use_memo, use_signal};
 use dioxus_signals::{Memo, ReadableExt, Signal, WritableExt};
-use parking_lot::Mutex;
 use queued_signal::state::{
-    HealthStatus, QueuedSignal, SignalReadGuard, TrackedReadGuard, WriterDriver,
+    HealthStatus, QueuedSignal, SharedWriterDriver, SignalReadGuard, TrackedReadGuard,
+    WriterDriver,
 };
 use tokio::sync::oneshot;
 use trait_set::trait_set;
@@ -102,10 +102,7 @@ impl std::fmt::Display for QueryNoneState {
 fn drive_component_signals<T: DioxusComponentSync>(mut components: Query<&mut DioxusMirror<T>>) {
     for mut component in &mut components {
         let old_version = component.version.load(std::sync::atomic::Ordering::Relaxed);
-        {
-            let mut guard = component.driver.lock();
-            guard.tick(Duration::ZERO);
-        }
+        component.driver.tick(Duration::ZERO);
         let new_version = component.version.load(std::sync::atomic::Ordering::Relaxed);
         // Only mark as changed if the signal published,
         // avoiding unnecessary change detection on idle ticks.
@@ -118,8 +115,7 @@ fn drive_component_signals<T: DioxusComponentSync>(mut components: Query<&mut Di
 fn drive_query_signal<Q: DioxusQuerySync + 'static, F: QueryFilter + 'static>(
     driver: ResMut<MirrorQueryWriteDriver<Q, F>>,
 ) {
-    let mut guard = driver.0.lock();
-    guard.tick(Duration::ZERO);
+    driver.0.tick(Duration::ZERO);
 }
 
 /// Mirrored version of a bevy component with query infrastructure.
@@ -129,7 +125,7 @@ pub struct DioxusMirror<T: DioxusComponentSync> {
     pub value: QueuedSignal<T>,
 
     /// Driver for ticking the signal associated with this component.
-    pub(crate) driver: Arc<Mutex<WriterDriver<T>>>,
+    pub(crate) driver: Arc<SharedWriterDriver<T>>,
 
     /// Atomic version counter for change detection.
     pub version: Arc<AtomicU64>,
@@ -234,13 +230,14 @@ impl<T: DioxusComponentSync> DioxusMirror<T> {
     ) -> (Self, DioxusTrackingQueries<T>) {
         let mut driver = WriterDriver::new(value.clone());
 
-        let op_tx = driver.op_tx.clone();
-        let queued_state = driver.queued_state.clone();
-
         let version = Arc::new(AtomicU64::new(0));
         driver.set_publish_counter(version.clone());
 
-        let driver_arc = Arc::new(Mutex::new(driver));
+        let driver = SharedWriterDriver::from_driver(driver);
+        let op_tx = driver.op_tx().clone();
+        let queued_state = driver.queued_state().clone();
+
+        let driver_arc = Arc::new(driver);
 
         let mut map = HashMap::new();
         map.insert(query_to_tracking_id::<Q, F>(), 0);
@@ -585,10 +582,11 @@ impl<T: DioxusQuerySync + 'static, F: QueryFilter + 'static> Command for Request
                             .run_if(resource_changed::<PendingQueryTrackingDeltas<T, F>>),
                     );
 
-                    let op_tx = query_driver.op_tx.clone();
-                    let queued_state = query_driver.queued_state.clone();
+                    let query_driver = SharedWriterDriver::from_driver(query_driver);
+                    let op_tx = query_driver.op_tx().clone();
+                    let queued_state = query_driver.queued_state().clone();
 
-                    let driver_arc = Arc::new(Mutex::new(query_driver));
+                    let driver_arc = Arc::new(query_driver);
 
                     let signal =
                         QueuedSignal::from_parts(queued_state, Some(driver_arc.clone()), op_tx);
@@ -1059,7 +1057,7 @@ impl<Q: MirrorQueryData + 'static, F: QueryFilter + 'static> MirrorQuerySignal<Q
 /// Write driver for ticking query signal updates.
 #[derive(Resource)]
 pub struct MirrorQueryWriteDriver<Q: DioxusQuerySync + 'static, F: QueryFilter + 'static>(
-    Arc<Mutex<WriterDriver<MirrorQuery<Q, F>>>>,
+    Arc<SharedWriterDriver<MirrorQuery<Q, F>>>,
 );
 
 /// Handle to a mirrored bevy query, usable from dioxus.

@@ -29,11 +29,10 @@ use dioxus_hooks::{use_context, use_future, use_signal};
 use dioxus_signals::{ReadableExt, Signal, WritableExt};
 use imbl::HashMap as ImHashMap;
 use kovan::Atom;
-use parking_lot::Mutex;
 use queued_signal::atom_coerce::AtomCoerceHandle;
 use queued_signal::atom_coerce_dyn::{AtomCoerceDyn, AtomCoerceDynHandle, Erase};
 use queued_signal::state::{
-    HealthStatus, QueuedSignal, QueuedStateDyn, TrackedReadGuardDyn, WriterDriver,
+    HealthStatus, QueuedSignal, QueuedStateDyn, SharedWriterDriver, TrackedReadGuardDyn,
 };
 use queued_signal_tracing::{error, warn};
 use tokio::sync::{oneshot, watch};
@@ -461,7 +460,7 @@ pub struct ReflectQueryMirror {
     /// Queued signal holding the owned snapshot with ordered mutations.
     pub signal: Option<QueuedSignal<OwnedQuerySnapshot>>,
     /// Driver that publishes queued mutations into the signal read buffer.
-    pub driver: Option<Arc<Mutex<WriterDriver<OwnedQuerySnapshot>>>>,
+    pub driver: Option<Arc<SharedWriterDriver<OwnedQuerySnapshot>>>,
     /// Erased read view bound to the signal cell or the typed query cell.
     pub view: AtomCoerceDyn<dyn QueryView>,
     /// Active selection count.
@@ -646,8 +645,7 @@ pub fn drive_reflect_query_signals(mut registry: ResMut<ReflectQueryRegistry>) {
             continue;
         }
         if let Some(driver) = &mirror.driver {
-            let mut guard = driver.lock();
-            guard.tick(Duration::ZERO);
+            driver.tick(Duration::ZERO);
         }
     }
 }
@@ -1080,10 +1078,10 @@ pub fn register_or_get_query_dyn(
         component_count,
     };
 
-    let driver = WriterDriver::new(initial);
-    let op_tx = driver.op_tx.clone();
-    let queued_state = driver.queued_state.clone();
-    let driver_arc = Arc::new(Mutex::new(driver));
+    let driver = SharedWriterDriver::new(initial);
+    let op_tx = driver.op_tx().clone();
+    let queued_state = driver.queued_state().clone();
+    let driver_arc = Arc::new(driver);
 
     let signal = QueuedSignal::from_parts(queued_state, Some(driver_arc.clone()), op_tx);
 

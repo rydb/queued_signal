@@ -1,29 +1,36 @@
 //! E9, the boundary comparison.
 //!
 //! Three routes carry one value from an engine side owner to N UI surfaces in one frame. The
-//! exclusive row models the world access a bridge takes, the two clone rows model serialization
-//! across that boundary, and the queued row publishes once and lets every surface read a snapshot.
-//! Each row reports the frame critical path, the copies it makes, and the payload bytes it holds.
+//! exclusive rows resolve a mirror through world access, the clone rows serialize across that
+//! boundary, and the queued row publishes once and lets every surface read a snapshot. Each
+//! surface composes its own tree and therefore takes its own access, so b9 pays one materialization
+//! per surface while b9s materializes once and shares it.
+//!
+//! Each row reports the blocked world owner window, the UI work outside it, the copies it makes,
+//! and the payload bytes it holds.
 
 use std::cell::RefCell;
 use std::hint::black_box;
 use std::time::Instant;
 
+use bevy_ecs::prelude::*;
+use bevy_ecs::system::RunSystemOnce;
 use dioxus::prelude::*;
 use dioxus_core::VirtualDom;
 use queued_signal::state::{QueuedState, WriterDriver};
+use queued_signal_benches::FRAME_BUDGET_NS;
 use queued_signal_benches::csv::{Record, RunSink, Unit};
 use queued_signal_benches::isolation::{self, Args};
 use queued_signal_benches::manifest;
-use queued_signal_benches::payload::Payload;
+use queued_signal_benches::payload::{Mirror, Payload, materialize};
 use queued_signal_benches::pin::PinMap;
 use queued_signal_benches::settle;
 use queued_signal_benches::stats;
 
 /// Designs in the sweep.
-const CANDIDATES: [&str; 4] = ["b9", "b10j", "b10b", "b7"];
+const CANDIDATES: [&str; 5] = ["b9", "b9s", "b10j", "b10b", "b7"];
 /// Surface counts in the sweep.
-const SURFACES: [usize; 5] = [1, 2, 4, 8, 16];
+const SURFACES: [usize; 8] = [1, 2, 4, 8, 16, 64, 256, 1024];
 /// Payload variants, carried in the workload column.
 const WORKLOADS: [&str; 2] = ["small", "large"];
 /// Frames in one repetition.
@@ -106,18 +113,60 @@ impl Codec {
     }
 }
 
+/// Resolves and materializes one mirror per surface in one blocked window.
+fn resolve_per_surface(
+    In((entity, surfaces)): In<(Entity, usize)>,
+    world: &mut World,
+) -> (Vec<Mirror>, f64) {
+    let mut mirrors = Vec::with_capacity(surfaces);
+    let begin = Instant::now();
+    for _ in 0..surfaces {
+        let payload = world
+            .get_mut::<Payload>(entity)
+            .expect("the entity carries a payload");
+        mirrors.push(materialize(&*payload));
+    }
+    let blocked_time = begin.elapsed().as_nanos() as f64;
+    (mirrors, blocked_time)
+}
+
+/// Resolves and materializes one mirror shared by every surface in one blocked window.
+fn resolve_shared(In(entity): In<Entity>, world: &mut World) -> (Mirror, f64) {
+    let begin = Instant::now();
+    let payload = world
+        .get_mut::<Payload>(entity)
+        .expect("the entity carries a payload");
+    let mirror = materialize(&*payload);
+    let blocked_time = begin.elapsed().as_nanos() as f64;
+    (mirror, blocked_time)
+}
+
+/// Consumes one mirror the way a surface would while composing its tree.
+fn compose(mirror: &Mirror) {
+    black_box(mirror.seq);
+    black_box(mirror.submitted_ns);
+    black_box(mirror.label.len());
+    black_box(mirror.pose);
+    black_box(mirror.scale);
+    black_box(mirror.visible);
+    black_box(mirror.layer);
+    for tag in &mirror.tags {
+        black_box(tag.len());
+    }
+}
+
 /// Result of one repetition.
 #[derive(Default)]
 struct RepOut {
     frame_ns: Vec<f64>,
-    encode_ns: Vec<f64>,
+    blocked_time_ns: Vec<f64>,
+    ui_ns: Vec<f64>,
     decode_ns: Vec<f64>,
-    publish_ns: Vec<f64>,
     read_ns: Vec<f64>,
-    access_ns: Vec<f64>,
     render_ns: Vec<f64>,
     copies: Vec<f64>,
     frame_bytes: Vec<f64>,
+    wire_bytes: Vec<f64>,
     retained: Vec<f64>,
 }
 
@@ -190,6 +239,7 @@ fn run_rep(row: &Row, frames: usize) -> RepOut {
     let payload = row.payload();
     match row.candidate {
         "b9" => run_exclusive(row.surfaces, frames, payload),
+        "b9s" => run_exclusive_shared(row.surfaces, frames, payload),
         "b10j" => run_serialize(row.surfaces, frames, payload, Codec::Json),
         "b10b" => run_serialize(row.surfaces, frames, payload, Codec::Binary),
         "b7" => run_queued(row.surfaces, frames, payload),
@@ -197,27 +247,72 @@ fn run_rep(row: &Row, frames: usize) -> RepOut {
     }
 }
 
-/// B9, exclusive access on one thread with no lock.
-fn run_exclusive(surfaces: usize, frames: usize, mut value: Payload) -> RepOut {
-    let bytes = value.bytes() as f64;
+/// B9, exclusive access with one materialization per surface.
+fn run_exclusive(surfaces: usize, frames: usize, payload: Payload) -> RepOut {
+    let bytes = payload.bytes() as f64;
+    let mut world = World::new();
+    let entity = world.spawn(payload).id();
+
     let mut frame_ns = Vec::with_capacity(frames);
-    let mut access_ns = Vec::with_capacity(frames * surfaces);
+    let mut blocked_time_ns = Vec::with_capacity(frames);
+    let mut ui_ns = Vec::with_capacity(frames);
 
     for _ in 0..frames {
-        let frame_start = Instant::now();
-        for _ in 0..surfaces {
-            let begin = Instant::now();
-            let node = &mut value;
-            node.submitted_ns = node.submitted_ns.wrapping_add(1);
-            black_box(&*node);
-            access_ns.push(begin.elapsed().as_nanos() as f64);
+        let (mirrors, blocked_time) = world
+            .run_system_once_with(resolve_per_surface, (entity, surfaces))
+            .expect("the exclusive system runs");
+
+        let begin = Instant::now();
+        for mirror in &mirrors {
+            compose(mirror);
         }
-        frame_ns.push(frame_start.elapsed().as_nanos() as f64);
+        let ui = begin.elapsed().as_nanos() as f64;
+
+        frame_ns.push(blocked_time + ui);
+        blocked_time_ns.push(blocked_time);
+        ui_ns.push(ui);
     }
 
     RepOut {
         frame_ns,
-        access_ns,
+        blocked_time_ns,
+        ui_ns,
+        copies: vec![surfaces as f64; frames],
+        frame_bytes: vec![bytes * surfaces as f64; frames],
+        ..RepOut::default()
+    }
+}
+
+/// B9s, exclusive access with one materialization shared by every surface.
+fn run_exclusive_shared(surfaces: usize, frames: usize, payload: Payload) -> RepOut {
+    let bytes = payload.bytes() as f64;
+    let mut world = World::new();
+    let entity = world.spawn(payload).id();
+
+    let mut frame_ns = Vec::with_capacity(frames);
+    let mut blocked_time_ns = Vec::with_capacity(frames);
+    let mut ui_ns = Vec::with_capacity(frames);
+
+    for _ in 0..frames {
+        let (mirror, blocked_time) = world
+            .run_system_once_with(resolve_shared, entity)
+            .expect("the exclusive system runs");
+
+        let begin = Instant::now();
+        for _ in 0..surfaces {
+            compose(&mirror);
+        }
+        let ui = begin.elapsed().as_nanos() as f64;
+
+        frame_ns.push(blocked_time + ui);
+        blocked_time_ns.push(blocked_time);
+        ui_ns.push(ui);
+    }
+
+    RepOut {
+        frame_ns,
+        blocked_time_ns,
+        ui_ns,
         copies: vec![1.0; frames],
         frame_bytes: vec![bytes; frames],
         ..RepOut::default()
@@ -228,29 +323,39 @@ fn run_exclusive(surfaces: usize, frames: usize, mut value: Payload) -> RepOut {
 fn run_serialize(surfaces: usize, frames: usize, payload: Payload, codec: Codec) -> RepOut {
     let bytes = payload.bytes() as f64;
     let mut frame_ns = Vec::with_capacity(frames);
-    let mut encode_ns = Vec::with_capacity(frames);
+    let mut blocked_time_ns = Vec::with_capacity(frames);
+    let mut ui_ns = Vec::with_capacity(frames);
     let mut decode_ns = Vec::with_capacity(frames * surfaces);
+    let mut wire_bytes = Vec::with_capacity(frames);
 
     for _ in 0..frames {
-        let frame_start = Instant::now();
         let begin = Instant::now();
         let encoded = codec.encode(&payload);
-        encode_ns.push(begin.elapsed().as_nanos() as f64);
+        let blocked_time = begin.elapsed().as_nanos() as f64;
+        wire_bytes.push(encoded.len() as f64);
+
+        let begin = Instant::now();
         for _ in 0..surfaces {
-            let begin = Instant::now();
+            let decode_begin = Instant::now();
             let decoded = codec.decode(&encoded);
             black_box(decoded);
-            decode_ns.push(begin.elapsed().as_nanos() as f64);
+            decode_ns.push(decode_begin.elapsed().as_nanos() as f64);
         }
-        frame_ns.push(frame_start.elapsed().as_nanos() as f64);
+        let ui = begin.elapsed().as_nanos() as f64;
+
+        frame_ns.push(blocked_time + ui);
+        blocked_time_ns.push(blocked_time);
+        ui_ns.push(ui);
     }
 
     RepOut {
         frame_ns,
-        encode_ns,
+        blocked_time_ns,
+        ui_ns,
         decode_ns,
         copies: vec![surfaces as f64; frames],
         frame_bytes: vec![bytes * surfaces as f64; frames],
+        wire_bytes,
         ..RepOut::default()
     }
 }
@@ -266,7 +371,8 @@ fn run_queued(surfaces: usize, frames: usize, payload: Payload) -> RepOut {
     dom.rebuild_in_place();
 
     let mut frame_ns = Vec::with_capacity(frames);
-    let mut publish_ns = Vec::with_capacity(frames);
+    let mut blocked_time_ns = Vec::with_capacity(frames);
+    let mut ui_ns = Vec::with_capacity(frames);
     let mut read_ns = Vec::with_capacity(frames * surfaces);
     let mut render_ns = Vec::with_capacity(frames);
     let mut retained = Vec::with_capacity(frames);
@@ -279,8 +385,7 @@ fn run_queued(surfaces: usize, frames: usize, payload: Payload) -> RepOut {
 
         let begin = Instant::now();
         let _ = driver.publish_value_counted(next);
-        let publish = begin.elapsed().as_nanos() as f64;
-        publish_ns.push(publish);
+        let blocked_time = begin.elapsed().as_nanos() as f64;
 
         let begin = Instant::now();
         black_box(dom.render_immediate_to_vec());
@@ -289,7 +394,9 @@ fn run_queued(surfaces: usize, frames: usize, payload: Payload) -> RepOut {
         let reads: Vec<f64> = READ_NS.with(|samples| std::mem::take(&mut *samples.borrow_mut()));
         let read_total: f64 = reads.iter().sum();
         read_ns.extend_from_slice(&reads);
-        frame_ns.push(publish + read_total);
+        frame_ns.push(blocked_time + read_total);
+        blocked_time_ns.push(blocked_time);
+        ui_ns.push(read_total);
 
         let held = state.cell.reclaim_health().retained();
         retained.push(held as f64);
@@ -301,7 +408,8 @@ fn run_queued(surfaces: usize, frames: usize, payload: Payload) -> RepOut {
 
     RepOut {
         frame_ns,
-        publish_ns,
+        blocked_time_ns,
+        ui_ns,
         read_ns,
         render_ns,
         copies: vec![1.0; frames],
@@ -313,15 +421,28 @@ fn run_queued(surfaces: usize, frames: usize, payload: Payload) -> RepOut {
 
 /// Turns one repetition into CSV records.
 fn push_records(records: &mut Vec<Record>, row: &Row, rep: u32, out: RepOut) {
+    let blocked_time_pct: Vec<f64> = out
+        .blocked_time_ns
+        .iter()
+        .map(|ns| ns / FRAME_BUDGET_NS * 100.0)
+        .collect();
+    let sim_pct: Vec<f64> = out
+        .ui_ns
+        .iter()
+        .map(|ns| ns / FRAME_BUDGET_NS * 100.0)
+        .collect();
+
     let metrics = [
-        ("encode", Unit::Nanoseconds, out.encode_ns),
         ("decode", Unit::Nanoseconds, out.decode_ns),
-        ("publish", Unit::Nanoseconds, out.publish_ns),
         ("read", Unit::Nanoseconds, out.read_ns),
-        ("access", Unit::Nanoseconds, out.access_ns),
         ("render", Unit::Nanoseconds, out.render_ns),
+        ("blocked_time_ns", Unit::Nanoseconds, out.blocked_time_ns),
+        ("ui_ns", Unit::Nanoseconds, out.ui_ns),
         ("frame", Unit::Nanoseconds, out.frame_ns),
+        ("blocked_time_pct", Unit::Percent, blocked_time_pct),
+        ("sim_pct", Unit::Percent, sim_pct),
         ("frame_bytes", Unit::Bytes, out.frame_bytes),
+        ("wire_bytes", Unit::Bytes, out.wire_bytes),
         ("copies", Unit::Count, out.copies),
         ("retained", Unit::Count, out.retained),
     ];

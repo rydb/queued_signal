@@ -20,8 +20,7 @@ use dioxus_bevy_signals::reflect::resource::{
     ReflectResourceRegistry, notify_typed_resource_mirror, register_or_get_resource_dyn,
 };
 use dioxus_bevy_signals::resource::ResourceQueuedSignalMirror;
-use parking_lot::Mutex;
-use queued_signal::state::{QueuedSignal, WriterDriver};
+use queued_signal::state::{QueuedSignal, SharedWriterDriver};
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
@@ -112,10 +111,10 @@ fn untyped_resource_elevates_to_typed() {
 
     {
         let world = app.world_mut();
-        let driver = WriterDriver::new(Counter(7));
-        let op_tx = driver.op_tx.clone();
-        let queued_state = driver.queued_state.clone();
-        let driver_arc = Arc::new(Mutex::new(driver));
+        let driver = SharedWriterDriver::new(Counter(7));
+        let op_tx = driver.op_tx().clone();
+        let queued_state = driver.queued_state().clone();
+        let driver_arc = Arc::new(driver);
         let signal = QueuedSignal::from_parts(queued_state, Some(driver_arc), op_tx);
         world.insert_resource(ResourceQueuedSignalMirror(signal));
         notify_typed_resource_mirror::<Counter>(world);

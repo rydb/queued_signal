@@ -21,8 +21,7 @@ use dioxus_core::{Task, use_drop};
 use dioxus_hooks::{use_context, use_future, use_memo, use_signal};
 use dioxus_signals::{Memo, ReadableExt, Signal, WritableExt};
 use flume::{Receiver, Sender};
-use parking_lot::Mutex;
-use queued_signal::state::{HealthStatus, ProjectedReadGuard, QueuedSignal, WriterDriver};
+use queued_signal::state::{HealthStatus, ProjectedReadGuard, QueuedSignal, SharedWriterDriver};
 use tokio::sync::oneshot;
 use trait_set::trait_set;
 
@@ -93,8 +92,8 @@ pub struct AssetUpdateExtraInfo<A: DioxusAssetSync> {
 pub struct AssetMaybeMirror<A: DioxusAssetSync> {
     pub(crate) state: QueuedSignal<Result<A, AssetNoneState>>,
     pub(crate) extra_update_info: QueuedSignal<AssetUpdateExtraInfo<A>>,
-    state_driver: Arc<Mutex<WriterDriver<Result<A, AssetNoneState>>>>,
-    extra_update_info_driver: Arc<Mutex<WriterDriver<AssetUpdateExtraInfo<A>>>>,
+    state_driver: Arc<SharedWriterDriver<Result<A, AssetNoneState>>>,
+    extra_update_info_driver: Arc<SharedWriterDriver<AssetUpdateExtraInfo<A>>>,
     /// Number of signals actively reading this asset mirror.
     tracking_signals: i32,
 }
@@ -136,11 +135,8 @@ pub struct ChangedIdsSender<A: DioxusAssetSync>(Sender<AssetId<A>>);
 /// Tick all asset mirror drivers.
 pub fn drive_maybe_assets<A: DioxusAssetSync>(mut mirrors: ResMut<AssetMirrorMap<A>>) {
     for asset in mirrors.assets.values_mut() {
-        let mut guard = asset.state_driver.lock();
-        guard.tick(Duration::ZERO);
-
-        let mut guard = asset.extra_update_info_driver.lock();
-        guard.tick(Duration::ZERO);
+        asset.state_driver.tick(Duration::ZERO);
+        asset.extra_update_info_driver.tick(Duration::ZERO);
     }
 }
 
@@ -370,12 +366,12 @@ impl<A: DioxusAssetSync> Command for RequestBevyAssetMirror<A> {
                 (asset.state.clone(), asset.extra_update_info.clone())
             }
             None => {
-                let asset_state_driver = WriterDriver::new(Err(AssetNoneState::Fetching));
+                let asset_state_driver = SharedWriterDriver::new(Err(AssetNoneState::Fetching));
 
-                let op_tx = asset_state_driver.op_tx.clone();
-                let queued_state = asset_state_driver.queued_state.clone();
+                let op_tx = asset_state_driver.op_tx().clone();
+                let queued_state = asset_state_driver.queued_state().clone();
 
-                let asset_state_driver_arc = Arc::new(Mutex::new(asset_state_driver));
+                let asset_state_driver_arc = Arc::new(asset_state_driver);
 
                 let asset_state = QueuedSignal::from_parts(
                     queued_state,
@@ -383,15 +379,15 @@ impl<A: DioxusAssetSync> Command for RequestBevyAssetMirror<A> {
                     op_tx,
                 );
 
-                let extra_info_driver = WriterDriver::new(AssetUpdateExtraInfo {
+                let extra_info_driver = SharedWriterDriver::new(AssetUpdateExtraInfo {
                     changed_sender: changed_tx,
                     asset_id: self.asset_id,
                 });
 
-                let op_tx = extra_info_driver.op_tx.clone();
-                let queued_state = extra_info_driver.queued_state.clone();
+                let op_tx = extra_info_driver.op_tx().clone();
+                let queued_state = extra_info_driver.queued_state().clone();
 
-                let extra_info_driver_arc = Arc::new(Mutex::new(extra_info_driver));
+                let extra_info_driver_arc = Arc::new(extra_info_driver);
 
                 let extra_info = QueuedSignal::from_parts(
                     queued_state,

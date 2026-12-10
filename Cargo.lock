@@ -2742,7 +2742,6 @@ dependencies = [
  "generational-box",
  "imbl",
  "kovan",
- "parking_lot 0.13.0",
  "pastey",
  "queued_signal",
  "queued_signal_tracing",
@@ -6269,7 +6268,6 @@ dependencies = [
  "dioxus-signals",
  "flume",
  "kovan",
- "parking_lot 0.13.0",
  "queued_signal_tracing",
  "tokio",
 ]

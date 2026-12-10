@@ -22,7 +22,6 @@ dioxus-signals = {workspace = true}
 generational-box = {workspace = true}
 
 kovan = {workspace = true}
-parking_lot = {workspace = true}
 flume = {workspace = true}
 tokio = {workspace = true, features = ["sync"]}
 queued_signal = {workspace = true}

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use queued_signal::state::{QueuedSignal, WriterDriver};
+use queued_signal::state::{QueuedSignal, SharedWriterDriver};
 
 use super::{Candidate, Clock, DriveReport, Sample, Submitter};
 use crate::publish::{NO_PUBLISH, PublishProbe, PublishSamples, WriterProbe};
@@ -81,13 +81,13 @@ pub fn new_zero_tick_signal_probed() -> QueuedCandidate {
 
 /// Builds the signal, its runner, and an optional publish probe.
 fn build(tick: Duration, probe: Option<Arc<PublishProbe>>) -> QueuedCandidate {
-    let driver = WriterDriver::<Sample>::new(Sample {
+    let driver = SharedWriterDriver::<Sample>::new(Sample {
         seq: 0,
         submitted_ns: 0,
     });
-    let state = driver.queued_state.clone();
-    let op_tx = driver.op_tx.clone();
-    let driver = Arc::new(Mutex::new(driver));
+    let state = driver.queued_state().clone();
+    let op_tx = driver.op_tx().clone();
+    let driver = Arc::new(driver);
     let observed = Arc::new(Observed::new());
     let signal = QueuedSignal::from_parts(state, Some(driver.clone()), op_tx);
 
@@ -103,19 +103,18 @@ fn build(tick: Duration, probe: Option<Arc<PublishProbe>>) -> QueuedCandidate {
             if tick.is_zero() || last.elapsed() >= tick {
                 let begin = Instant::now();
                 let work_begin = runner_probe.as_ref().map(|probe| probe.now_ns());
-                let mut held = driver.lock();
-                let before = held.queued_state.peek_version();
+                let held = driver.as_ref();
+                let before = held.queued_state().peek_version();
                 held.tick(Duration::ZERO);
-                let published = held.queued_state.peek_version() != before;
+                let published = held.queued_state().peek_version() != before;
                 let pass_ns = begin.elapsed().as_nanos() as u64;
                 // A row without a probe keeps the original publish path, so its read side is
                 // untouched by the trace.
                 let newest_seq = if published && runner_probe.is_some() {
-                    held.queued_state.read().seq
+                    held.queued_state().read().seq
                 } else {
                     0
                 };
-                drop(held);
                 if published {
                     let mut passes = runner_observed.passes.lock();
                     if passes.len() < PASS_CAP {

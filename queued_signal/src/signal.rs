@@ -12,12 +12,11 @@ use std::{
 use dioxus::prelude::*;
 use dioxus_signals::Signal;
 use flume::{Receiver, Sender};
-use parking_lot::Mutex;
 use tokio::sync::oneshot;
 
 use crate::atom_coerce_dyn::EraseMut;
 use crate::macros::warn;
-use crate::state::{HealthStatus, QueuedSignal, TrackedReadGuard, WriterDriver};
+use crate::state::{HealthStatus, QueuedSignal, SharedWriterDriver, TrackedReadGuard};
 
 /// How long a parked signal request waits for registration before being
 /// evicted.
@@ -166,11 +165,11 @@ impl<T: Clone + Send + Sync + 'static> HubCommand for RegisterCommand<T> {
             return;
         }
 
-        let driver = WriterDriver::new(this.initial);
-        let op_tx = driver.op_tx.clone();
-        let queued_state = driver.queued_state.clone();
+        let driver = SharedWriterDriver::new(this.initial);
+        let op_tx = driver.op_tx().clone();
+        let queued_state = driver.queued_state().clone();
 
-        let driver_arc = Arc::new(Mutex::new(driver));
+        let driver_arc = Arc::new(driver);
 
         let signal = QueuedSignal::from_parts(queued_state, Some(driver_arc.clone()), op_tx);
 
@@ -178,7 +177,7 @@ impl<T: Clone + Send + Sync + 'static> HubCommand for RegisterCommand<T> {
 
         let tick_driver = driver_arc;
         hub.drivers.push(Box::new(move || {
-            tick_driver.lock().tick(Duration::ZERO);
+            tick_driver.tick(Duration::ZERO);
         }));
 
         // Replay any requests that were parked while waiting for

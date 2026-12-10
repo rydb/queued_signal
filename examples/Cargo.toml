@@ -54,4 +54,3 @@ resource_example = ["bevy_signal_tests/resource_tests"]
 query_example = ["bevy_signal_tests/query_tests"]
 asset_example = ["bevy_signal_tests/asset_tests"]
 reflect_example = ["bevy_reflection_tests/reflect_tests"]
-
